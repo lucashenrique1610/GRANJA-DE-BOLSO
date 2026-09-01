@@ -833,11 +833,12 @@ function Sidebar({
 
       {/* Mobile bottom nav */}
       <nav
-          className="md:hidden fixed left-4 right-4 bottom-4 z-30 backdrop-blur-xl rounded-2xl shadow-xl"
+          className="md:hidden fixed left-4 right-4 bottom-4 z-30 backdrop-blur-xl rounded-2xl shadow-xl border"
           style={{
             background: isDarkMode 
-              ? 'rgba(15, 23, 42, 0.95)' 
-              : 'linear-gradient(to right, var(--brand-bg) 0%, var(--brand-main) 100%)',
+              ? 'rgba(15, 23, 42, 0.98)' 
+              : 'rgba(255, 255, 255, 0.98)',
+            borderColor: isDarkMode ? 'rgba(51, 65, 85, 0.3)' : 'rgba(0, 0, 0, 0.1)',
           }}
           aria-label="Navegação inferior"
         >

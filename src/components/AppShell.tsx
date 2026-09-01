@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, Suspense, lazy, useCallback } from 'react';
-import { Clock3, LogOut, Moon, Sun } from 'lucide-react';
+import { Clock3, LogOut, Moon, Sun, Download } from 'lucide-react';
 import {
   AnimalRecord,
   BackupAutomationSettings,
@@ -235,6 +235,8 @@ export default function AppShell({
   const [isRoleLoading, setIsRoleLoading] = useState(true);
   const [isDivulgador, setIsDivulgador] = useState(false);
   const [isDivulgadorLoading, setIsDivulgadorLoading] = useState(true);
+  const [pwaInstallAvailable, setPwaInstallAvailable] = useState(false);
+  const [isInstallingPWA, setIsInstallingPWA] = useState(false);
   const autoBackupRunRef = useRef(false);
   const lastCadastrosErrorRef = useRef<string | null>(null);
   const lastProfileErrorRef = useRef<string | null>(null);
@@ -245,6 +247,16 @@ export default function AppShell({
   const hasAppAccess = hasModuleAccess || isDivulgador;
   const hasShellAccess = isAdmin || hasAppAccess;
   const isAccessResolved = !isBillingLoading && !isRoleLoading && !isDivulgadorLoading;
+
+  // PWA detection helpers
+  const isIOS = useMemo(() =>
+    /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+  []);
+  const isStandalone = useMemo(() =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as any).standalone === true,
+  []);
   const allowedRoutes = useMemo<RouteId[] | undefined>(
     () =>
       isAdmin
@@ -295,6 +307,45 @@ export default function AppShell({
   useEffect(() => {
     localStorage.setItem('sidebar-collapsed', JSON.stringify(isSidebarCollapsed));
   }, [isSidebarCollapsed]);
+
+  // PWA Install detection
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      (window as any).__pwaInstallPrompt = e;
+      setPwaInstallAvailable(true);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+
+    // Check if prompt was already captured
+    if ((window as any).__pwaInstallPrompt) {
+      setPwaInstallAvailable(true);
+    }
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    };
+  }, []);
+
+  const handlePWAInstall = useCallback(async () => {
+    const prompt = (window as any).__pwaInstallPrompt;
+    if (!prompt) return;
+
+    setIsInstallingPWA(true);
+    try {
+      await prompt.prompt();
+      const { outcome } = await prompt.userChoice;
+      if (outcome === 'accepted') {
+        setPwaInstallAvailable(false);
+      }
+    } catch (error) {
+      console.error('Erro ao instalar PWA:', error);
+    } finally {
+      (window as any).__pwaInstallPrompt = null;
+      setIsInstallingPWA(false);
+    }
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -2015,7 +2066,25 @@ export default function AppShell({
                 <Moon className="w-5 h-5 text-slate-600" />
               )}
             </button>
-            
+
+            {!isStandalone && (
+              <button
+                type="button"
+                onClick={handlePWAInstall}
+                disabled={isInstallingPWA}
+                className={[
+                  'w-10 h-10 inline-flex items-center justify-center rounded-2xl active:scale-95 transition-all duration-250 cursor-pointer shadow-sm',
+                  isDarkMode
+                    ? 'bg-brand-primary hover:bg-brand-hover'
+                    : 'bg-brand-primary hover:bg-brand-hover',
+                ].join(' ')}
+                aria-label="Instalar aplicativo"
+                title="Instalar Granja de Bolso no seu dispositivo"
+              >
+                <Download className={`w-5 h-5 text-white ${isInstallingPWA ? 'animate-bounce' : ''}`} />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onLogout}
