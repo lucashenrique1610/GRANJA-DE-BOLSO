@@ -26,11 +26,13 @@ import {
   MessageCircle,
   Mail,
   ShieldCheck,
+  Megaphone,
 } from 'lucide-react';
 
 export type RouteId =
   | 'admin'
   | 'inicio'
+  | 'divulgadores'
   | 'manejo'
   | 'vendas'
   | 'formulacao'
@@ -55,6 +57,7 @@ interface SidebarProps {
   activeRoute: RouteId;
   onNavigate: (route: RouteId) => void;
   allowedRoutes?: RouteId[];
+  showDivulgadores?: boolean;
   isCollapsed: boolean;
   onToggleCollapsed: () => void;
   isDarkMode: boolean;
@@ -321,6 +324,7 @@ function Sidebar({
   activeRoute,
   onNavigate,
   allowedRoutes,
+  showDivulgadores = false,
   isCollapsed,
   onToggleCollapsed,
   isDarkMode,
@@ -337,6 +341,10 @@ function Sidebar({
       {
         kind: 'single',
         item: { id: 'inicio', label: 'Início', icon: <Home className="w-5 h-5" /> },
+      },
+      {
+        kind: 'single',
+        item: { id: 'divulgadores', label: 'Divulgadores', icon: <Megaphone className="w-5 h-5" /> },
       },
       {
         kind: 'group',
@@ -403,15 +411,27 @@ function Sidebar({
 
   const visibleCategories = useMemo(() => {
     if (!allowedRoutes?.length) {
-      return categories.filter(
-        (category) => category.kind !== 'single' || category.item.id !== 'admin'
-      );
+      return categories.filter((category) => {
+        if (category.kind !== 'single') {
+          return true;
+        }
+        if (category.item.id === 'admin') {
+          return false;
+        }
+        if (category.item.id === 'divulgadores') {
+          return showDivulgadores;
+        }
+        return true;
+      });
     }
 
     const allowedRouteSet = new Set<RouteId>(allowedRoutes);
 
     return categories.flatMap((category) => {
       if (category.kind === 'single') {
+        if (category.item.id === 'divulgadores' && !showDivulgadores) {
+          return [];
+        }
         return allowedRouteSet.has(category.item.id) ? [category] : [];
       }
 
@@ -428,7 +448,7 @@ function Sidebar({
         },
       ];
     });
-  }, [allowedRoutes, categories]);
+  }, [allowedRoutes, categories, showDivulgadores]);
 
   const [openGroupId, setOpenGroupId] = useState<string | null>(null);
   const [isSecondaryMenuOpen, setIsSecondaryMenuOpen] = useState(false);
@@ -741,6 +761,9 @@ function Sidebar({
 
     // Default additional items when no allowedRoutes
     return [
+      ...(showDivulgadores
+        ? [{ id: 'divulgadores' as const, label: 'Divulgadores', icon: <Megaphone className="w-5 h-5" /> }]
+        : []),
       { id: 'formulacao', label: 'Formulação', icon: <Beaker className="w-5 h-5" /> },
       { id: 'animais', label: 'Animais', icon: <Bird className="w-5 h-5" /> },
       { id: 'galpoes', label: 'Galpões', icon: <Home className="w-5 h-5" /> },
@@ -759,7 +782,7 @@ function Sidebar({
       { id: 'backups', label: 'Backups', icon: <DatabaseBackup className="w-5 h-5" /> },
       { id: 'assinatura', label: 'Assinatura', icon: <Cog className="w-5 h-5" /> },
     ];
-  }, [allowedRoutes, bottomNavGroups, categories]);
+  }, [allowedRoutes, bottomNavGroups, categories, showDivulgadores]);
 
   // -------------------------------------------------------------------------
   // Classes

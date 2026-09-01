@@ -51,6 +51,15 @@ export interface AdminUserOverviewItem {
   appRole: 'usuario' | 'moderador' | 'admin';
   isDivulgador: boolean;
   divulgadorEnabledAt: string | null;
+  divulgadorCodigo: string | null;
+  indicadoPorCodigo: string | null;
+  divulgadorMetrics?: {
+    totalIndicadosCadastrados: number;
+    totalQueAssinaram: number;
+    totalEmTeste: number;
+    totalApenasTesteNaoAssinou: number;
+    receitaGeradaCents: number;
+  };
   farm: {
     id: string;
     name: string;
@@ -68,6 +77,11 @@ export interface AdminUsersOverviewResponse {
     totalDivulgadores: number;
     totalActiveSubscriptions: number;
     totalTrialActive: number;
+    totalIndicadosCadastrados: number;
+    totalIndicadosAssinaram: number;
+    totalIndicadosEmTeste: number;
+    totalIndicadosApenasTesteNaoAssinou: number;
+    receitaTotalReferralCents: number;
   };
   users: AdminUserOverviewItem[];
 }

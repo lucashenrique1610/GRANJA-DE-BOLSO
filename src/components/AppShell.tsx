@@ -27,6 +27,7 @@ import {
 import Sidebar, { RouteId } from '@/components/Sidebar';
 import { useToast } from '@/components/ui/ToastProvider';
 import { BillingStatusResponse, fetchBillingStatus } from '@/lib/billing';
+import { getMyDivulgadorProfile } from '@/lib/divulgador';
 
 const AnimaisPage = lazy(() => import('@/pages/AnimaisPage'));
 const AdminPage = lazy(() => import('@/pages/AdminPage'));
@@ -36,6 +37,7 @@ const ClientePage = lazy(() => import('@/pages/ClientePage'));
 const ClimaPage = lazy(() => import('@/pages/ClimaPage'));
 const ComprasPage = lazy(() => import('@/pages/ComprasPage'));
 const ConhecimentoPage = lazy(() => import('@/pages/ConhecimentoPage'));
+const DivulgadoresPage = lazy(() => import('@/pages/DivulgadoresPage'));
 const FinanceiroPage = lazy(() => import('@/pages/FinanceiroPage'));
 const FormulacaoPage = lazy(() => import('@/pages/FormulacaoPage'));
 const FornecedorPage = lazy(() => import('@/pages/FornecedorPage'));
@@ -231,6 +233,8 @@ export default function AppShell({
   const [billingError, setBillingError] = useState<string | null>(null);
   const [currentUserRole, setCurrentUserRole] = useState<'usuario' | 'moderador' | 'admin' | null>(null);
   const [isRoleLoading, setIsRoleLoading] = useState(true);
+  const [isDivulgador, setIsDivulgador] = useState(false);
+  const [isDivulgadorLoading, setIsDivulgadorLoading] = useState(true);
   const autoBackupRunRef = useRef(false);
   const lastCadastrosErrorRef = useRef<string | null>(null);
   const lastProfileErrorRef = useRef<string | null>(null);
@@ -238,16 +242,17 @@ export default function AppShell({
   const lastBillingErrorRef = useRef<string | null>(null);
   const hasModuleAccess = billingData?.access.hasAccess ?? false;
   const isAdmin = currentUserRole === 'admin';
-  const hasShellAccess = isAdmin || hasModuleAccess;
-  const isAccessResolved = !isBillingLoading && !isRoleLoading;
+  const hasAppAccess = hasModuleAccess || isDivulgador;
+  const hasShellAccess = isAdmin || hasAppAccess;
+  const isAccessResolved = !isBillingLoading && !isRoleLoading && !isDivulgadorLoading;
   const allowedRoutes = useMemo<RouteId[] | undefined>(
     () =>
       isAdmin
         ? ['admin']
-        : isAccessResolved && !hasModuleAccess
+        : isAccessResolved && !hasAppAccess
         ? ['assinatura']
         : undefined,
-    [hasModuleAccess, isAccessResolved, isAdmin],
+    [hasAppAccess, isAccessResolved, isAdmin],
   );
   const accessLockMessage = useMemo(
     () => getAccessLockMessage(billingData, billingError),
@@ -322,6 +327,33 @@ export default function AppShell({
   }, []);
 
   useEffect(() => {
+    let isMounted = true;
+
+    const loadDivulgadorProfile = async () => {
+      try {
+        const profile = await getMyDivulgadorProfile();
+        if (!isMounted) return;
+        setIsDivulgador(profile.isDivulgador);
+      } catch (error) {
+        console.warn('Nao foi possivel carregar perfil de divulgador:', error);
+        if (isMounted) {
+          setIsDivulgador(false);
+        }
+      } finally {
+        if (isMounted) {
+          setIsDivulgadorLoading(false);
+        }
+      }
+    };
+
+    void loadDivulgadorProfile();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
     void loadBillingAccess();
   }, [loadBillingAccess]);
 
@@ -352,20 +384,26 @@ export default function AppShell({
       return;
     }
 
-    if (hasModuleAccess || activeRoute === 'assinatura') {
+    if (activeRoute === 'divulgadores' && !isDivulgador) {
+      setActiveRoute(hasAppAccess ? 'inicio' : 'assinatura');
+      setIsMobileSidebarOpen(false);
+      return;
+    }
+
+    if (hasAppAccess || activeRoute === 'assinatura') {
       return;
     }
 
     setActiveRoute('assinatura');
     setIsMobileSidebarOpen(false);
-  }, [activeRoute, hasModuleAccess, isAccessResolved, isAdmin]);
+  }, [activeRoute, hasAppAccess, isAccessResolved, isAdmin, isDivulgador]);
 
   const loadCadastros = useCallback(async () => {
     if (!isAccessResolved) {
       return;
     }
 
-    if (isAdmin || !hasModuleAccess) {
+    if (isAdmin || !hasAppAccess) {
       setCadastrosError(null);
       setIsCadastrosLoading(false);
       return;
@@ -454,7 +492,7 @@ export default function AppShell({
     } finally {
       setIsCadastrosLoading(false);
     }
-  }, [hasModuleAccess, isAccessResolved, isAdmin]);
+  }, [hasAppAccess, isAccessResolved, isAdmin]);
 
   useEffect(() => {
     void loadCadastros();
@@ -465,7 +503,7 @@ export default function AppShell({
       return;
     }
 
-    if (isAdmin || !hasModuleAccess) {
+    if (isAdmin || !hasAppAccess) {
       setBackupsError(null);
       setIsBackupsLoading(false);
       return;
@@ -488,7 +526,7 @@ export default function AppShell({
     } finally {
       setIsBackupsLoading(false);
     }
-  }, [hasModuleAccess, isAccessResolved, isAdmin]);
+  }, [hasAppAccess, isAccessResolved, isAdmin]);
 
   useEffect(() => {
     void loadBackups();
@@ -540,7 +578,7 @@ export default function AppShell({
   useEffect(() => {
     let syncInterval: ReturnType<typeof setInterval>;
 
-    if (isAdmin || !hasModuleAccess) {
+    if (isAdmin || !hasAppAccess) {
       return;
     }
 
@@ -564,7 +602,7 @@ export default function AppShell({
       window.removeEventListener('online', handleOnline);
       clearInterval(syncInterval);
     };
-  }, [hasModuleAccess, isAdmin]);
+  }, [hasAppAccess, isAdmin]);
 
   const refreshAppStateFromSupabase = async () => {
     if (!isAccessResolved) {
@@ -576,7 +614,7 @@ export default function AppShell({
       return;
     }
 
-    if (!hasModuleAccess) {
+    if (!hasAppAccess) {
       setBackupAutomation(DEFAULT_BACKUP_AUTOMATION);
       return;
     }
@@ -646,7 +684,7 @@ export default function AppShell({
 
   useEffect(() => {
     void refreshAppStateFromSupabase();
-  }, [hasModuleAccess, isAccessResolved, isAdmin]);
+  }, [hasAppAccess, isAccessResolved, isAdmin]);
 
   const upsertAnimal = useCallback(async (payload: AnimalRecord) => {
     try {
@@ -1528,6 +1566,7 @@ export default function AppShell({
     const titles: Record<RouteId, string> = {
       admin: 'Administração • Painel',
       inicio: 'Início',
+      divulgadores: 'Programa de Divulgadores',
       manejo: 'Operações • Manejo',
       vendas: 'Operações • Vendas',
       formulacao: 'Operações • Formulação',
@@ -1558,9 +1597,16 @@ export default function AppShell({
       return;
     }
 
-    setActiveRoute(!hasModuleAccess && route !== 'assinatura' ? 'assinatura' : route);
+    if (route === 'divulgadores' && !isDivulgador) {
+      setActiveRoute(hasAppAccess ? 'inicio' : 'assinatura');
+      setIsMobileSidebarOpen(false);
+      return;
+    }
+
+    const canNavigate = hasAppAccess || route === 'assinatura';
+    setActiveRoute(canNavigate ? route : 'assinatura');
     setIsMobileSidebarOpen(false);
-  }, [hasModuleAccess, isAdmin]);
+  }, [hasAppAccess, isAdmin, isDivulgador]);
 
   const handleToggleSidebarCollapsed = useCallback(() => {
     setIsSidebarCollapsed((v) => !v);
@@ -1593,7 +1639,7 @@ export default function AppShell({
       );
     }
 
-    if (!isAdmin && !hasModuleAccess && activeRoute !== 'assinatura') {
+    if (!isAdmin && !hasAppAccess && activeRoute !== 'assinatura') {
       return (
         <AssinaturaPage
           initialBillingData={billingData}
@@ -1635,6 +1681,8 @@ export default function AppShell({
             onNavigate={handleNavigate}
           />
         );
+      case 'divulgadores':
+        return <DivulgadoresPage />;
       case 'manejo':
         return (
           <ManejoPage
@@ -1831,6 +1879,7 @@ export default function AppShell({
             errorMessage={profileError ?? undefined}
             onSavePersonal={savePersonalProfile}
             onSaveFarm={saveFarmProfile}
+            onNavigate={handleNavigate}
           />
         );
       case 'sistema':
@@ -1893,6 +1942,7 @@ export default function AppShell({
         activeRoute={activeRoute}
         onNavigate={handleNavigate}
         allowedRoutes={allowedRoutes}
+        showDivulgadores={isDivulgador}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapsed={handleToggleSidebarCollapsed}
         isDarkMode={isDarkMode}
@@ -1987,7 +2037,7 @@ export default function AppShell({
           className={`flex-1 min-w-0 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-0 md:px-4 md:pt-4 ${isDarkMode ? 'bg-[#0b1220]' : ''}`} 
           role="main"
         >
-          {isAccessResolved && !isAdmin && !hasModuleAccess && (
+          {isAccessResolved && !isAdmin && !hasAppAccess && (
             <div className="px-4 pt-4 md:px-6 md:pt-6">
               <section
                 className={[

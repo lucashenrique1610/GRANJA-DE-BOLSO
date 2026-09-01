@@ -1,5 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FarmProfileData, THEME_PALETTES, UserPersonalData } from '@/types';
+import {
+  Award,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Loader2,
+  Megaphone,
+  RefreshCcw,
+  Share2,
+  ArrowRight,
+} from 'lucide-react';
+import {
+  FarmProfileData,
+  THEME_PALETTES,
+  UserPersonalData,
+} from '@/types';
 import { resolveThemePalette } from '@/lib/theme';
 import {
   enrollTotpMfa,
@@ -10,6 +27,10 @@ import {
   unenrollMfaFactor,
   verifyTotpMfa,
 } from '@/lib/supabase';
+import {
+  getMyDivulgadorProfile,
+  type MyDivulgadorProfile,
+} from '@/lib/divulgador';
 import { useToast } from '@/components/ui/ToastProvider';
 
 type PersonalProfileInput = Omit<UserPersonalData, 'password'>;
@@ -21,6 +42,7 @@ interface PerfilPageProps {
   errorMessage?: string;
   onSavePersonal: (data: PersonalProfileInput) => Promise<void> | void;
   onSaveFarm: (data: FarmProfileData) => Promise<void> | void;
+  onNavigate?: (route: string) => void;
 }
 
 const marketingOptions = [
@@ -30,6 +52,26 @@ const marketingOptions = [
   { value: 'events', label: 'Eventos' },
   { value: 'other', label: 'Outros' },
 ];
+
+const sharedDateFormat = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium' });
+const sharedCurrencyFormat = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+});
+
+function formatSharedDate(value: string | null | undefined) {
+  if (!value) return 'Nao informado';
+  try {
+    return sharedDateFormat.format(new Date(value));
+  } catch {
+    return 'Nao informado';
+  }
+}
+
+function formatSharedCurrencyCents(cents: number | null | undefined) {
+  if (typeof cents !== 'number') return 'Nao informado';
+  return sharedCurrencyFormat.format(cents / 100);
+}
 
 function SummaryCard({ label, value }: { label: string; value: string }) {
   return (
@@ -47,6 +89,7 @@ export default function PerfilPage({
   errorMessage,
   onSavePersonal,
   onSaveFarm,
+  onNavigate,
 }: PerfilPageProps) {
   const toast = useToast();
   const [personalDraft, setPersonalDraft] = useState<PersonalProfileInput>(personal);
@@ -59,6 +102,8 @@ export default function PerfilPage({
   const [isRemovingMfa, setIsRemovingMfa] = useState(false);
   const [verificationCode, setVerificationCode] = useState('');
   const [pendingEnrollment, setPendingEnrollment] = useState<TotpEnrollment | null>(null);
+  const [divulgadorProfile, setDivulgadorProfile] = useState<MyDivulgadorProfile | null>(null);
+  const [isDivulgadorLoading, setIsDivulgadorLoading] = useState(true);
 
   useEffect(() => {
     setPersonalDraft(personal);
@@ -67,6 +112,23 @@ export default function PerfilPage({
   useEffect(() => {
     setFarmDraft(farm);
   }, [farm]);
+
+  const loadDivulgadorData = useCallback(async () => {
+    setIsDivulgadorLoading(true);
+    try {
+      const profile = await getMyDivulgadorProfile();
+      setDivulgadorProfile(profile);
+    } catch (error: any) {
+      console.warn('Não foi possível carregar perfil de divulgador:', error);
+      setDivulgadorProfile(null);
+    } finally {
+      setIsDivulgadorLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDivulgadorData();
+  }, [loadDivulgadorData]);
 
   const loadSecurityStatus = useCallback(async () => {
     try {
@@ -92,6 +154,12 @@ export default function PerfilPage({
     ],
     [farm.birdCount, farm.farmName, personal.fullName],
   );
+
+  const handleNavigateToDivulgadores = useCallback(() => {
+    if (onNavigate) {
+      onNavigate('divulgadores');
+    }
+  }, [onNavigate]);
 
   const handlePersonalSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -180,8 +248,92 @@ export default function PerfilPage({
     }
   };
 
+  const shareableLink = useMemo(
+    () => getShareableReferralLink(dashboard?.codigo ?? divulgadorProfile?.divulgadorCodigo),
+    [dashboard?.codigo, divulgadorProfile?.divulgadorCodigo, getShareableReferralLink],
+  );
+
+  const taxaConversao = useMemo(() => {
+    if (!dashboard) return '0%';
+    const total = dashboard.totalIndicadosCadastrados;
+    if (total <= 0) return '0%';
+    const pct = (dashboard.totalQueAssinaram / total) * 100;
+    return `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`;
+  }, [dashboard]);
+
   return (
     <div className="app-section space-y-6">
+      {divulgadorProfile?.isDivulgador && (
+        <section className="app-section-card">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="max-w-3xl">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-gradient-to-r from-amber-50 via-amber-100/60 to-yellow-50 px-4 py-1.5 text-xs font-black uppercase tracking-[0.14em] text-amber-800">
+                <Award className="h-4 w-4" />
+                Programa de Divulgadores
+              </div>
+              <h1 className="mt-3 text-2xl font-black text-[#0f1c2b]">
+                🏆 Você é um Divulgador Oficial
+              </h1>
+              <p className="mt-2 text-sm text-slate-600">
+                Acesse seu painel completo para acompanhar métricas, ver detalhes dos indicados e compartilhar seu código.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleNavigateToDivulgadores}
+              className="inline-flex items-center gap-2 self-start rounded-2xl bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover"
+            >
+              <Megaphone className="h-4 w-4" />
+              Acessar Painel de Divulgador
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+      )}
+                  <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-black text-slate-600">
+                    Pagina {referralPage.currentPage} / {referralPage.totalPages || 1}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={referralPage.nextPage}
+                    disabled={referralPage.currentPage >= referralPage.totalPages || referralPage.totalPages === 0}
+                    className="inline-flex items-center gap-1 rounded-2xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Proximo
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {divulgadorProfile && !divulgadorProfile.isDivulgador && divulgadorProfile.indicadoPorCodigo ? (
+        <section className="app-section-card border-sky-100 bg-gradient-to-br from-sky-50/70 via-white to-white">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-center gap-3">
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-100/80 text-sky-700">
+                <Users className="h-5 w-5" />
+              </span>
+              <div>
+                <div className="text-xs font-black uppercase tracking-[0.14em] text-sky-700">
+                  Indicacao ativa
+                </div>
+                <div className="mt-1 text-sm font-extrabold text-[#0f1c2b]">
+                  Voce entrou no Granja de Bolso usando o codigo:{' '}
+                  <span className="font-mono tracking-widest">{divulgadorProfile.indicadoPorCodigo}</span>
+                </div>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Origem registrada
+            </span>
+          </div>
+        </section>
+      ) : null}
+
       <section className="app-section-card">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>

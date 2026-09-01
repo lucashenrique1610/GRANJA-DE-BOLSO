@@ -20,10 +20,17 @@ export interface FarmConfigData {
   birdCount: number;
 }
 
+export interface FarmReferralData {
+  referralCode: string;
+}
+
+export interface OnboardingFarmData extends FarmConfigData, Partial<FarmReferralData> {}
+
 export interface FarmProfileData extends FarmConfigData {
   selectedPalette: ThemePaletteId;
   customPaletteColor?: string;
   marketingSource: string;
+  referralCode?: string;
 }
 
 export type ThemeFontFamily = 'inter' | 'roboto' | 'outfit' | 'poppins' | 'nunito';
@@ -106,9 +113,10 @@ export interface ThemePalette {
 export interface OnboardingState {
   step: number; // 0: Live Landing, 1: personal details, 2: farm info, 3: choose theme, 4: marketing source, 5: dashboard (finalized)
   personal: UserPersonalData;
-  farm: FarmConfigData;
+  farm: FarmConfigData & { referralCode?: string };
   selectedPalette: ThemePaletteId;
   marketingSource: string;
+  referralCode?: string;
   systemSettings: SystemSettingsData;
 }
 
@@ -823,4 +831,85 @@ export interface VermifugacaoReminder {
   intervalMonths: 3 | 4;
   status: 'atrasado' | 'hoje' | 'pendente' | 'proximo';
   observation: string;
+}
+
+// ----------------------------------------------------------------------------
+// TIPOS: Programa de Divulgacao e Indicacoes
+// ----------------------------------------------------------------------------
+
+export interface DivulgadorProfileInfo {
+  isDivulgador: boolean;
+  divulgadorCodigo: string | null;
+  divulgadorEnabledAt: string | null;
+}
+
+export interface ReferralOriginInfo {
+  indicadoPorUserId: string | null;
+  indicadoPorCodigo: string | null;
+}
+
+export interface UserReferralAwareProfile extends UserPersonalData, DivulgadorProfileInfo, ReferralOriginInfo {}
+
+export interface ValidarCodigoDivulgadorResult {
+  valido: boolean;
+  codigoFormatado: string | null;
+  divulgadorUserId: string | null;
+  divulgadorNome: string | null;
+  mensagem: string;
+}
+
+export interface RegistrarIndicacaoResult {
+  sucesso: boolean;
+  mensagem: string;
+  divulgadorNome: string | null;
+  codigoAplicado: string | null;
+}
+
+export type DivulgadorIndicadoBillingStatus =
+  | 'trial_active'
+  | 'trial_expired_nao_assinou'
+  | 'assinou'
+  | 'sem_info';
+
+export interface DivulgadorMetricasDashboard {
+  codigo: string;
+  dataAtivacao: string | null;
+  totalIndicadosCadastrados: number;
+  totalQueAssinaram: number;
+  totalEmTeste: number;
+  totalApenasTesteNaoAssinou: number;
+  receitaGeradaCents: number;
+}
+
+export interface DivulgadorReferralListItem {
+  id: string;
+  indicadoUserId: string;
+  indicadoNome: string;
+  indicadoEmail: string;
+  codigoUsado: string;
+  dataCadastroIndicado: string;
+  assinouPlano: boolean;
+  dataAssinatura: string | null;
+  planoAssinado: string | null;
+  valorAssinaturaCents: number | null;
+  statusBilling: DivulgadorIndicadoBillingStatus;
+  trialEndsAt: string | null;
+  diasRestantesTeste: number | null;
+}
+
+export interface DivulgadorFullDashboard extends DivulgadorMetricasDashboard {
+  indicados: DivulgadorReferralListItem[];
+}
+
+export interface AdminDivulgadorOverviewItem {
+  userId: string;
+  fullName: string;
+  email: string;
+  divulgadorCodigo: string;
+  divulgadorEnabledAt: string | null;
+  totalIndicadosCadastrados: number;
+  totalQueAssinaram: number;
+  totalEmTeste: number;
+  totalApenasTesteNaoAssinou: number;
+  receitaGeradaCents: number;
 }
