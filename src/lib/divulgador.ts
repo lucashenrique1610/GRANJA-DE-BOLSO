@@ -115,6 +115,10 @@ export async function getDivulgadorMetricas(): Promise<DivulgadorMetricasDashboa
   const { data, error } = await supabase.rpc('divulgador_minhas_metricas');
 
   if (error) {
+    // Se o erro for por não ser divulgador, retornar null silenciosamente
+    if (error.message?.includes('nao e um divulgador') || error.code === '42501') {
+      return null;
+    }
     throw error;
   }
 
@@ -144,6 +148,10 @@ export async function getDivulgadorListaIndicados(): Promise<DivulgadorReferralL
   const { data, error } = await supabase.rpc('divulgador_lista_indicados');
 
   if (error) {
+    // Se o erro for por não ser divulgador, retornar array vazio silenciosamente
+    if (error.message?.includes('nao e um divulgador') || error.code === '42501') {
+      return [];
+    }
     throw error;
   }
 
@@ -194,5 +202,33 @@ export async function getDivulgadorFullDashboard(): Promise<DivulgadorFullDashbo
   return {
     ...metricas,
     indicados,
+  };
+}
+
+export async function gerarProprioCodigoDivulgador(): Promise<{ sucesso: boolean; mensagem: string; codigoGerado: string | null }> {
+  if (!supabase) {
+    throw new Error('Cliente Supabase indisponivel. Efetue login novamente.');
+  }
+
+  const { data, error } = await supabase.rpc('divulgador_gerar_proprio_codigo');
+
+  if (error) {
+    throw error;
+  }
+
+  const row = (data ?? [])[0] ?? null;
+
+  if (!row) {
+    return {
+      sucesso: false,
+      mensagem: 'Nao foi possivel gerar o codigo. Tente novamente.',
+      codigoGerado: null,
+    };
+  }
+
+  return {
+    sucesso: Boolean(row.sucesso),
+    mensagem: String(row.mensagem ?? ''),
+    codigoGerado: row.codigo_gerado ?? null,
   };
 }

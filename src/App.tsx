@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { FarmConfigData, FarmProfileData, OnboardingState, RegistrationCredentials, SystemSettingsData, ThemePaletteId, UserPersonalData, FONT_OPTIONS, RADIUS_OPTIONS } from '@/types';
 import { resolveThemePalette } from '@/lib/theme';
 import AppShell from '@/components/AppShell';
@@ -33,9 +33,11 @@ import {
   upsertMyUser,
   verifyTotpMfa,
 } from '@/lib/supabase';
+import { registrarIndicacao } from '@/lib/divulgador';
 
 const LOCAL_STORAGE_KEY = 'granjadebolso_onboarding_state';
 const DARK_MODE_STORAGE_KEY = 'granjadebolso_dark_mode';
+const PENDING_REFERRAL_KEY = 'granjadebolso_pending_referral_code';
 const IDLE_LOGOUT_MS = 30 * 60 * 1000;
 
 const initialDefaultState: OnboardingState = {
@@ -78,7 +80,56 @@ const initialDefaultState: OnboardingState = {
   },
 };
 
+const readPendingReferralCode = (): string | null => {
+  try {
+    const value = localStorage.getItem(PENDING_REFERRAL_KEY);
+    return value && value.trim() ? value.trim().toUpperCase() : null;
+  } catch {
+    return null;
+  }
+};
+
+const writePendingReferralCode = (code: string) => {
+  try {
+    localStorage.setItem(PENDING_REFERRAL_KEY, code.trim().toUpperCase());
+  } catch {
+  }
+};
+
+const clearPendingReferralCode = () => {
+  try {
+    localStorage.removeItem(PENDING_REFERRAL_KEY);
+  } catch {
+  }
+};
+
+const applyPendingReferralOnce = async () => {
+  const pendingCode = readPendingReferralCode();
+  if (!pendingCode) return;
+
+  try {
+    const result = await registrarIndicacao(pendingCode);
+    if (result.sucesso) {
+      clearPendingReferralCode();
+      return true;
+    }
+    if (result.mensagem?.includes('ja possui') || result.mensagem?.includes('nao pode usar o seu proprio')) {
+      clearPendingReferralCode();
+      return false;
+    }
+  } catch {
+  }
+  return false;
+};
+
 function normalizeState(state: Partial<OnboardingState>): OnboardingState {
+  const pendingFromStorage = readPendingReferralCode();
+  const referralFromArgs =
+    state.referralCode ??
+    (state as Partial<OnboardingState>).farm?.referralCode ??
+    pendingFromStorage ??
+    '';
+
   return {
     ...initialDefaultState,
     ...state,
@@ -89,6 +140,7 @@ function normalizeState(state: Partial<OnboardingState>): OnboardingState {
     farm: {
       ...initialDefaultState.farm,
       ...state.farm,
+      ...(referralFromArgs ? { referralCode: referralFromArgs } : {}),
     },
     systemSettings: {
       ...initialDefaultState.systemSettings,
@@ -96,6 +148,7 @@ function normalizeState(state: Partial<OnboardingState>): OnboardingState {
       selectedPalette: state.systemSettings?.selectedPalette ?? state.selectedPalette ?? initialDefaultState.selectedPalette,
     },
     selectedPalette: state.selectedPalette ?? state.systemSettings?.selectedPalette ?? initialDefaultState.selectedPalette,
+    ...(referralFromArgs ? { referralCode: referralFromArgs } : {}),
   };
 }
 
@@ -191,6 +244,45 @@ export default function App() {
       setIsDarkMode(stored === 'true');
     } catch {
       setIsDarkMode(false);
+    }
+  }, []);
+
+  // Captura ?ref=CODIGO do deep link e guarda como pendente, autopreenche no onboarding.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const refParam =
+        url.searchParams.get('ref') ||
+        url.searchParams.get('referral') ||
+        url.searchParams.get('indicacao');
+      const clean = refParam
+        ? refParam
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9\-]/g, '')
+        : '';
+      if (!clean) return;
+
+      const alreadyStored = readPendingReferralCode();
+      if (alreadyStored === clean) return;
+
+      writePendingReferralCode(clean);
+
+      setAppState((prev) => {
+        if ((prev.referralCode ?? '').toUpperCase() === clean) return prev;
+        const nextStep = prev.step === 0 ? 1 : prev.step;
+        return {
+          ...prev,
+          referralCode: clean,
+          step: nextStep,
+          farm: {
+            ...prev.farm,
+            referralCode: clean,
+          },
+        };
+      });
+    } catch {
     }
   }, []);
 
@@ -372,6 +464,12 @@ export default function App() {
         } else {
           setLoginNotice('Sua conta foi autenticada, mas a granja inicial ainda não foi salva. Finalize o cadastro para continuar.');
         }
+
+        try {
+          await applyPendingReferralOnce();
+        } catch {
+        }
+
         await refreshMfaRequirement();
       } catch (e: any) {
         console.warn('Falha ao carregar dados do Supabase, continuando com dados locais:', e);
@@ -474,12 +572,22 @@ export default function App() {
     }));
   };
 
-  const handleFarmConfigSubmit = (farmData: FarmConfigData) => {
-    saveState((prev) => ({
-      ...prev,
-      farm: farmData,
-      step: 3,
-    }));
+  const handleFarmConfigSubmit = (farmData: FarmConfigData & { referralCode?: string }) => {
+    saveState((prev) => {
+      const referralCode = (farmData.referralCode ?? prev.referralCode ?? '').trim().toUpperCase();
+      if (referralCode) {
+        writePendingReferralCode(referralCode);
+      }
+      return {
+        ...prev,
+        farm: {
+          ...farmData,
+          referralCode,
+        },
+        ...(referralCode ? { referralCode } : {}),
+        step: 3,
+      };
+    });
   };
 
   const handlePaletteSelect = (paletteId: ThemePaletteId, customColor?: string) => {
@@ -520,6 +628,11 @@ export default function App() {
       setLoginNotice('Finalize o cadastro com e-mail e senha e faça login para sincronizar com a nuvem.');
       saveState((prev) => ({ ...prev, step: -1 }));
       return;
+    }
+
+    const referralCodeOnTheFlow = (current.referralCode ?? current.farm.referralCode ?? '').trim().toUpperCase();
+    if (referralCodeOnTheFlow) {
+      writePendingReferralCode(referralCodeOnTheFlow);
     }
 
     try {
@@ -570,6 +683,11 @@ export default function App() {
       }
 
       await startMyTrial15Days();
+
+      try {
+        await applyPendingReferralOnce();
+      } catch {
+      }
 
       saveState((prev) => ({ ...prev, step: 5 }));
     } catch (e: any) {

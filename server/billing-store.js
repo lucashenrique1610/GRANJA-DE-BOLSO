@@ -310,6 +310,57 @@ function deriveSubscriptionRowPayload(subscription, userId) {
   };
 }
 
+async function markReferralAsSubscriber(adminClient, { userId, planName, amountCents }) {
+  if (!adminClient || !userId) {
+    return { handled: false, reason: 'client_or_user_missing' };
+  }
+
+  if (typeof amountCents !== 'number' || amountCents <= 0) {
+    return { handled: false, reason: 'invalid_amount' };
+  }
+
+  if (!planName || !String(planName).trim()) {
+    return { handled: false, reason: 'invalid_plan_name' };
+  }
+
+  try {
+    const { data, error } = await adminClient.rpc('admin_marcar_indicado_assinante', {
+      p_indicado_user_id: userId,
+      p_plano: String(planName).trim().slice(0, 64),
+      p_valor_cents: Math.round(Number(amountCents)),
+    });
+
+    if (error) {
+      console.error('[referral.markSubscriber] RPC error', {
+        userId,
+        code: error.code,
+        message: error.message,
+      });
+      return { handled: false, error: error.message, rpcError: true };
+    }
+
+    const row = Array.isArray(data) ? data[0] ?? null : data ?? null;
+
+    if (row && typeof row.sucesso === 'boolean') {
+      return {
+        handled: true,
+        sucesso: row.sucesso,
+        mensagem: row.mensagem ?? null,
+        divulgadorUserId: row.divulgador_user_id ?? null,
+        indicadoUserId: row.indicado_user_id ?? null,
+      };
+    }
+
+    return { handled: true, sucesso: false, mensagem: 'RPC sem retorno esperado.', raw: data };
+  } catch (err) {
+    console.error('[referral.markSubscriber] Unexpected exception', {
+      userId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { handled: false, exception: true };
+  }
+}
+
 async function resolveUserIdForSubscription(client, subscription, userIdHint) {
   if (userIdHint) {
     return userIdHint;
@@ -363,6 +414,23 @@ export async function upsertSubscriptionFromStripeSubscription(subscription, use
 
   if (error) {
     throw error;
+  }
+
+  if (payload.status === 'active' || payload.status === 'legacy_active') {
+    try {
+      await markReferralAsSubscriber(adminClient, {
+        userId: resolvedUserId,
+        planName: payload.plan_name,
+        amountCents: payload.amount_cents,
+      });
+    } catch (referralOuterErr) {
+      console.error('[referral.integration] Falha externa ao marcar indicado como assinante', {
+        userId: resolvedUserId,
+        subscriptionId: subscription.id,
+        status: payload.status,
+        error: referralOuterErr instanceof Error ? referralOuterErr.message : String(referralOuterErr),
+      });
+    }
   }
 
   return payload;

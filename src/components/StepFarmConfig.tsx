@@ -3,15 +3,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Wheat, ChevronDown, Binary, Bird } from 'lucide-react';
-import { FarmConfigData } from '@/types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bird,
+  CheckCircle2,
+  ChevronDown,
+  Loader2,
+  Megaphone,
+  XCircle,
+} from 'lucide-react';
+import type { FarmConfigData } from '@/types';
+import { validarCodigoDivulgador } from '@/lib/divulgador';
+import type { ValidarCodigoDivulgadorResult } from '@/types';
 
 interface StepFarmConfigProps {
-  initialData: FarmConfigData;
-  onNext: (data: FarmConfigData) => void;
+  initialData: FarmConfigData & { referralCode?: string };
+  onNext: (data: FarmConfigData & { referralCode?: string }) => void;
   onBack: () => void;
 }
+
+type ValidationState =
+  | { kind: 'idle' }
+  | { kind: 'validating' }
+  | { kind: 'ok'; data: ValidarCodigoDivulgadorResult }
+  | { kind: 'error'; data: ValidarCodigoDivulgadorResult };
 
 export default function StepFarmConfig({
   initialData,
@@ -22,6 +39,63 @@ export default function StepFarmConfig({
   const [state, setState] = useState(initialData.state);
   const [city, setCity] = useState(initialData.city);
   const [birdCount, setBirdCount] = useState<number>(initialData.birdCount || 0);
+  const [referralCode, setReferralCode] = useState<string>(initialData.referralCode ?? '');
+  const [validation, setValidation] = useState<ValidationState>({ kind: 'idle' });
+  const debounceRef = useRef<number | null>(null);
+
+  const sanitizedReferral = useMemo(() => {
+    const v = referralCode.trim().toUpperCase().replace(/[^A-Z0-9\-]/g, '');
+    return v;
+  }, [referralCode]);
+
+  useEffect(() => {
+    if (!sanitizedReferral) {
+      setValidation({ kind: 'idle' });
+      return;
+    }
+
+    if (validation.kind === 'validating') {
+      return;
+    }
+
+    setValidation({ kind: 'validating' });
+
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+
+    debounceRef.current = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await validarCodigoDivulgador(sanitizedReferral);
+          if (!result.valido) {
+            setValidation({ kind: 'error', data: result });
+            return;
+          }
+          setValidation({ kind: 'ok', data: result });
+        } catch {
+          setValidation({
+            kind: 'error',
+            data: {
+              valido: false,
+              codigoFormatado: sanitizedReferral,
+              divulgadorUserId: null,
+              divulgadorNome: null,
+              mensagem: 'Nao foi possivel validar o codigo agora. Verifique sua conexao e tente novamente.',
+            },
+          });
+        }
+      })();
+    }, 450);
+
+    return () => {
+      if (debounceRef.current) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+    };
+  }, [sanitizedReferral]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,7 +115,7 @@ export default function StepFarmConfig({
       alert('A quantidade de aves não pode ser negativa.');
       return;
     }
-    onNext({ farmName, state, city, birdCount });
+    onNext({ farmName, state, city, birdCount, referralCode: sanitizedReferral });
   };
 
   return (
@@ -57,7 +131,7 @@ export default function StepFarmConfig({
           <ArrowLeft className="w-5 h-5" />
         </button>
         <div className="flex items-center gap-2 text-brand-primary justify-center flex-grow -ml-6">
-          <Wheat className="w-5 h-5" />
+          <Megaphone className="w-5 h-5" />
           <span className="font-bold text-lg text-brand-primary">Granja de Bolso</span>
         </div>
       </header>
@@ -171,6 +245,86 @@ export default function StepFarmConfig({
                 />
               </div>
               <p className="text-[11px] text-gray-400 font-medium">Estimativa para o seu primeiro lote acompanhado.</p>
+            </div>
+
+            {/* Referral code */}
+            <div className="mt-2 rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 p-4">
+              <div className="flex items-start gap-3">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-primary/10 text-brand-primary">
+                  <Megaphone className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-black uppercase tracking-[0.1em] text-[#0f1c2b]" htmlFor="referral-code">
+                      Codigo de indicacao
+                    </label>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-slate-500 ring-1 ring-slate-200">
+                      Opcional
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Se voce recebeu um codigo de um divulgador, informe aqui.
+                  </p>
+
+                  <div className="mt-3">
+                    <input
+                      id="referral-code"
+                      name="referral-code"
+                      type="text"
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      value={referralCode}
+                      onChange={(e) => setReferralCode(e.target.value)}
+                      placeholder="Ex: GB-LUCA77"
+                      className={[
+                        'w-full bg-white border px-4 py-3 text-sm text-[#0f1c2b] outline-none transition-colors rounded-full',
+                        validation.kind === 'ok'
+                          ? 'border-emerald-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-200'
+                          : validation.kind === 'error'
+                            ? 'border-rose-300 focus:border-rose-500 focus:ring-1 focus:ring-rose-200'
+                            : 'border-gray-300 focus:border-brand-primary focus:ring-1 focus:ring-brand-primary',
+                      ].join(' ')}
+                    />
+                  </div>
+
+                  <div className="mt-3 min-h-[3.5rem]">
+                    {validation.kind === 'validating' ? (
+                      <span className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-bold text-slate-500 ring-1 ring-slate-200">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Validando codigo...
+                      </span>
+                    ) : null}
+                    {validation.kind === 'ok' ? (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+                        <div className="flex items-start gap-2 text-xs text-emerald-800">
+                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                          <div>
+                            <div className="font-black uppercase tracking-wide">Codigo valido!</div>
+                            <p className="mt-1 leading-relaxed">
+                              {validation.data.mensagem}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                    {validation.kind === 'error' ? (
+                      <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3">
+                        <div className="flex items-start gap-2 text-xs text-rose-800">
+                          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                          <div>
+                            <div className="font-black uppercase tracking-wide">Codigo invalido</div>
+                            <p className="mt-1 leading-relaxed">
+                              {validation.data.mensagem ||
+                                'Nao encontramos este codigo. Verifique se digitou corretamente.'}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Footer action buttons */}

@@ -12,11 +12,14 @@ import {
   Mail,
   User as UserIcon,
   RefreshCw,
+  XCircle,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
   getDivulgadorFullDashboard,
+  getMyDivulgadorProfile,
+  gerarProprioCodigoDivulgador,
 } from '@/lib/divulgador';
 import type {
   DivulgadorFullDashboard,
@@ -82,17 +85,70 @@ const DivulgadoresPage: React.FC = () => {
   const [copiouCodigo, setCopiouCodigo] = useState(false);
   const [copiouLink, setCopiouLink] = useState(false);
   const [filtro, setFiltro] = useState<FiltroStatus>('todos');
+  const [isDivulgador, setIsDivulgador] = useState<boolean | null>(null);
+  const [semCodigo, setSemCodigo] = useState(false);
+  const [isGerandoCodigo, setIsGerandoCodigo] = useState(false);
+
+  const gerarCodigo = async () => {
+    try {
+      setIsGerandoCodigo(true);
+      setError(null);
+      
+      const resultado = await gerarProprioCodigoDivulgador();
+      
+      if (resultado.sucesso) {
+        setSemCodigo(false);
+        toast({ 
+          variant: 'success', 
+          title: 'Código gerado!', 
+          description: resultado.mensagem 
+        });
+        // Recarregar os dados — o código agora estará em users.divulgador_codigo
+        // e será o mesmo exibido no painel ADM
+        await carregarDados();
+      } else {
+        setError(resultado.mensagem);
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erro ao gerar código.';
+      console.error('Erro ao gerar código:', err);
+      setError(message);
+    } finally {
+      setIsGerandoCodigo(false);
+    }
+  };
 
   const carregarDados = async () => {
     try {
       setIsLoading(true);
       setError(null);
+      setSemCodigo(false);
+      
+      const profile = await getMyDivulgadorProfile();
+      
+      if (!profile.isDivulgador) {
+        setIsDivulgador(false);
+        setDashboard(null);
+        return;
+      }
+      
+      setIsDivulgador(true);
+      
+      // Divulgador ativo mas sem código → exibir tela de geração
+      // O código gerado aqui é gravado em users.divulgador_codigo,
+      // a mesma coluna que o painel ADM exibe — sempre iguais.
+      if (!profile.divulgadorCodigo) {
+        setSemCodigo(true);
+        return;
+      }
+      
       const data = await getDivulgadorFullDashboard();
       setDashboard(data);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Erro ao carregar painel do divulgador.';
-      setError(message);
+      console.error('Erro:', err);
+      setError('Erro ao carregar dados: ' + (err instanceof Error ? err.message : 'Erro desconhecido'));
+      setIsDivulgador(false);
     } finally {
       setIsLoading(false);
     }
@@ -208,7 +264,67 @@ const DivulgadoresPage: React.FC = () => {
             </div>
           )}
 
-          {!isLoading && dashboard && (
+          {!isLoading && isDivulgador === false && (
+            <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-8 text-center">
+              <XCircle className="w-14 h-14 mx-auto text-slate-400 mb-4" />
+              <h3 className="text-xl font-bold text-slate-800 mb-2">
+                Você ainda não é um divulgador
+              </h3>
+              <p className="text-sm text-slate-600 mb-6 max-w-md mx-auto">
+                O programa de divulgação está disponível para usuários selecionados. 
+                Entre em contato com a administração para saber como participar.
+              </p>
+              <div className="flex items-center justify-center gap-3">
+                <Button variant="primary" size="sm" onClick={carregarDados}>
+                  Verificar novamente
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Divulgador ativo sem código: tela para gerar */}
+          {!isLoading && isDivulgador === true && semCodigo && (
+            <div className="mt-6 rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50/60 via-white to-yellow-50/50 p-8 text-center">
+              <div className="w-16 h-16 rounded-3xl bg-amber-100 flex items-center justify-center mx-auto mb-4">
+                <Megaphone className="w-8 h-8 text-amber-700" />
+              </div>
+              <h3 className="text-xl font-black text-slate-900 mb-2">
+                Gere seu código de divulgador
+              </h3>
+              <p className="text-sm text-slate-600 mb-2 max-w-md mx-auto">
+                Você foi habilitado como divulgador! Gere agora seu código único para
+                começar a indicar pessoas.
+              </p>
+              <p className="text-xs text-slate-500 mb-6 max-w-md mx-auto font-semibold">
+                ⚡ O código gerado aqui é o mesmo exibido no painel administrativo.
+              </p>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={isGerandoCodigo ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Megaphone className="w-4 h-4" />}
+                onClick={gerarCodigo}
+                disabled={isGerandoCodigo}
+              >
+                {isGerandoCodigo ? 'Gerando código...' : 'Gerar meu código'}
+              </Button>
+            </div>
+          )}
+
+          {/* Erro genérico para divulgador ativo */}
+          {!isLoading && isDivulgador === true && !semCodigo && error && (
+            <div className="mt-6 rounded-2xl border border-red-200 bg-red-50 p-6 text-center">
+              <AlertTriangle className="w-12 h-12 mx-auto text-red-600 mb-3" />
+              <h3 className="text-lg font-bold text-red-800 mb-1">
+                Erro
+              </h3>
+              <p className="text-sm text-red-700 mb-4">{error}</p>
+              <Button variant="primary" size="sm" onClick={carregarDados}>
+                Tentar novamente
+              </Button>
+            </div>
+          )}
+
+          {!isLoading && isDivulgador === true && !semCodigo && dashboard && (
             <div className="mt-6 space-y-8">
               <div className="rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50/60 via-white to-yellow-50/50 p-5">
                 <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-amber-200 bg-white/80 px-4 py-1.5 text-[11px] font-black uppercase tracking-[0.14em] text-amber-800">

@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Crown, Loader2, RefreshCcw, ShieldCheck, Sparkles, Users } from 'lucide-react';
+import {
+  Copy,
+  Crown,
+  DollarSign,
+  Loader2,
+  Megaphone,
+  RefreshCcw,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
   AdminUserOverviewItem,
@@ -66,6 +77,16 @@ function formatSubscriptionValue(item: AdminUserOverviewItem) {
   return 'Nao informado';
 }
 
+function formatCentsOrDash(cents: number | null | undefined, dashForZero = false) {
+  if (typeof cents !== 'number') {
+    return '-';
+  }
+  if (cents === 0 && dashForZero) {
+    return '-';
+  }
+  return currencyFormatter.format(cents / 100);
+}
+
 function translateAccess(item: AdminUserOverviewItem) {
   if (item.access.reason === 'promoter_free_access') {
     return 'Divulgador gratuito';
@@ -121,6 +142,7 @@ export default function AdminPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'divulgadores' | 'assinantes' | 'trial' | 'bloqueados'>('all');
   const [actionUserId, setActionUserId] = useState<string | null>(null);
+  const [copyFeedbackId, setCopyFeedbackId] = useState<string | null>(null);
 
   const loadOverview = useCallback(async (background = false) => {
     setErrorMessage('');
@@ -158,7 +180,8 @@ export default function AdminPage() {
         !normalizedSearch ||
         user.fullName.toLowerCase().includes(normalizedSearch) ||
         user.email.toLowerCase().includes(normalizedSearch) ||
-        (user.farm?.name || '').toLowerCase().includes(normalizedSearch);
+        (user.farm?.name || '').toLowerCase().includes(normalizedSearch) ||
+        (user.divulgadorCodigo || '').toLowerCase().includes(normalizedSearch);
 
       if (!matchesSearch) {
         return false;
@@ -220,6 +243,31 @@ export default function AdminPage() {
     [loadOverview, toast],
   );
 
+  const handleCopyCodigo = useCallback(
+    async (user: AdminUserOverviewItem) => {
+      if (!user.divulgadorCodigo) return;
+      try {
+        await navigator.clipboard.writeText(user.divulgadorCodigo);
+        setCopyFeedbackId(user.id);
+        toast.success('Codigo copiado', `O codigo ${user.divulgadorCodigo} foi copiado para a area de transferencia.`);
+        setTimeout(() => {
+          setCopyFeedbackId((cur) => (cur === user.id ? null : cur));
+        }, 1800);
+      } catch {
+        toast.error('Falha ao copiar', 'Nao foi possivel acessar a area de transferencia.');
+      }
+    },
+    [toast],
+  );
+
+  const taxaConversaoGlobal = useMemo(() => {
+    const total = data?.summary.totalIndicadosCadastrados ?? 0;
+    const assinaram = data?.summary.totalIndicadosAssinaram ?? 0;
+    if (total <= 0) return '0%';
+    const pct = (assinaram / total) * 100;
+    return `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`;
+  }, [data?.summary.totalIndicadosCadastrados, data?.summary.totalIndicadosAssinaram]);
+
   return (
     <div className="app-section space-y-6">
       <section className="app-section-card">
@@ -255,6 +303,59 @@ export default function AdminPage() {
           <MetricCard icon={<Sparkles className="h-5 w-5" />} label="Assinaturas ativas" value={data?.summary.totalActiveSubscriptions ?? 0} />
           <MetricCard icon={<RefreshCcw className="h-5 w-5" />} label="Trials ativos" value={data?.summary.totalTrialActive ?? 0} />
         </div>
+
+        <div className="mt-4 rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-50/60 via-white to-yellow-50/50 p-5">
+          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-amber-200 bg-white/80 px-4 py-1.5 text-[11px] font-black uppercase tracking-[0.14em] text-amber-800">
+            <Megaphone className="h-3.5 w-3.5" />
+            Programa de Divulgacao — metricas globais
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-3 text-sm font-bold text-slate-500">
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-brand-primary/10 text-brand-primary">
+                  <Megaphone className="h-5 w-5" />
+                </span>
+                Indicados cadastrados
+              </div>
+              <div className="mt-4 text-3xl font-extrabold text-[#0f1c2b]">{data?.summary.totalIndicadosCadastrados ?? 0}</div>
+              <div className="mt-1 text-xs font-semibold text-slate-500">pessoas que usaram um codigo</div>
+            </div>
+            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-3 text-sm font-bold text-slate-500">
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-100/80 text-emerald-700">
+                  <Crown className="h-5 w-5" />
+                </span>
+                Assinaram plano
+              </div>
+              <div className="mt-4 text-3xl font-extrabold text-[#0f1c2b]">{data?.summary.totalIndicadosAssinaram ?? 0}</div>
+              <div className="mt-1 text-xs font-semibold text-slate-500">conversoes pagas via programa</div>
+            </div>
+            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-3 text-sm font-bold text-slate-500">
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-100/80 text-sky-700">
+                  <TrendingUp className="h-5 w-5" />
+                </span>
+                Conversao
+              </div>
+              <div className="mt-4 text-3xl font-extrabold text-[#0f1c2b]">
+                {taxaConversaoGlobal}
+              </div>
+              <div className="mt-1 text-xs font-semibold text-slate-500">taxa de cadastro para assinante</div>
+            </div>
+            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center gap-3 text-sm font-bold text-slate-500">
+                <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-100/80 text-amber-700">
+                  <DollarSign className="h-5 w-5" />
+                </span>
+                Receita referral
+              </div>
+              <div className="mt-4 text-3xl font-extrabold text-[#0f1c2b]">
+                {formatCentsOrDash(data?.summary.receitaTotalReferralCents)}
+              </div>
+              <div className="mt-1 text-xs font-semibold text-slate-500">gerada por indicados que assinaram</div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section className="app-section-card">
@@ -272,7 +373,7 @@ export default function AdminPage() {
               type="search"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Buscar por nome, e-mail ou granja"
+              placeholder="Buscar por nome, e-mail, granja ou codigo"
               className="min-w-[18rem] rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700 outline-none transition-colors focus:border-brand-primary"
             />
 
@@ -301,13 +402,17 @@ export default function AdminPage() {
                 <th className="px-4 py-4">Assinatura</th>
                 <th className="px-4 py-4">Acesso</th>
                 <th className="px-4 py-4">Divulgador</th>
+                <th className="px-4 py-4">Codigo</th>
+                <th className="px-4 py-4">Indicados</th>
+                <th className="px-4 py-4">Assinaram</th>
+                <th className="px-4 py-4">Receita</th>
                 <th className="px-4 py-4">Acao</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {isLoading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-sm font-semibold text-slate-500">
+                  <td colSpan={12} className="px-4 py-10 text-center text-sm font-semibold text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Carregando painel administrativo...
@@ -316,7 +421,7 @@ export default function AdminPage() {
                 </tr>
               ) : filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-sm font-semibold text-slate-500">
+                  <td colSpan={12} className="px-4 py-10 text-center text-sm font-semibold text-slate-500">
                     Nenhum usuario encontrado para os filtros atuais.
                   </td>
                 </tr>
@@ -386,6 +491,76 @@ export default function AdminPage() {
                       >
                         {user.isDivulgador ? 'Ativo' : 'Nao'}
                       </span>
+                    </td>
+                    <td className="px-4 py-4">
+                      {user.divulgadorCodigo ? (
+                        <div className="flex items-center gap-2">
+                          <code className="rounded-xl border border-brand-primary/30 bg-brand-primary/5 px-2.5 py-1 font-mono text-xs font-extrabold tracking-wider text-brand-primary">
+                            {user.divulgadorCodigo}
+                          </code>
+                          <button
+                            type="button"
+                            title="Copiar codigo"
+                            onClick={() => handleCopyCodigo(user)}
+                            className={[
+                              'inline-flex items-center justify-center rounded-xl border px-2 py-1 text-xs font-bold transition-all',
+                              copyFeedbackId === user.id
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                : 'border-slate-200 bg-white text-slate-500 hover:border-slate-300 hover:bg-slate-50',
+                            ].join(' ')}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-slate-400">-</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-4">
+                      <div
+                        className={[
+                          'inline-flex min-w-[3.5rem] items-center justify-center rounded-2xl px-3 py-1 text-xs font-black',
+                          user.isDivulgador
+                            ? 'bg-slate-100 text-slate-800'
+                            : 'text-slate-400',
+                        ].join(' ')}
+                      >
+                        {user.isDivulgador
+                          ? user.divulgadorMetrics?.totalIndicadosCadastrados ?? 0
+                          : '-'}
+                      </div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <div
+                        className={[
+                          'inline-flex min-w-[3.5rem] items-center justify-center rounded-2xl px-3 py-1 text-xs font-black',
+                          user.isDivulgador && (user.divulgadorMetrics?.totalQueAssinaram ?? 0) > 0
+                            ? 'bg-emerald-100/80 text-emerald-800'
+                            : user.isDivulgador
+                            ? 'bg-slate-100 text-slate-800'
+                            : 'text-slate-400',
+                        ].join(' ')}
+                      >
+                        {user.isDivulgador
+                          ? user.divulgadorMetrics?.totalQueAssinaram ?? 0
+                          : '-'}
+                      </div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <div
+                        className={[
+                          'inline-flex min-w-[6rem] items-center justify-center rounded-2xl px-3 py-1 text-xs font-black',
+                          user.isDivulgador && (user.divulgadorMetrics?.receitaGeradaCents ?? 0) > 0
+                            ? 'bg-amber-100/80 text-amber-800'
+                            : user.isDivulgador
+                            ? 'bg-slate-100 text-slate-800'
+                            : 'text-slate-400',
+                        ].join(' ')}
+                      >
+                        {user.isDivulgador
+                          ? formatCentsOrDash(user.divulgadorMetrics?.receitaGeradaCents ?? 0)
+                          : '-'}
+                      </div>
                     </td>
                     <td className="px-4 py-4">
                       <button
