@@ -196,7 +196,10 @@ export default function AppShell({
   onPreviewSystemPaletteChange,
 }: AppShellProps) {
   const toast = useToast();
-  const [activeRoute, setActiveRoute] = useState<RouteId>('inicio');
+  const [activeRoute, setActiveRoute] = useState<RouteId>(() => {
+    const savedRoute = localStorage.getItem('active-route');
+    return (savedRoute as RouteId) || 'inicio';
+  });
   // Persist sidebar collapsed state
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     const saved = localStorage.getItem('sidebar-collapsed');
@@ -1644,18 +1647,23 @@ export default function AppShell({
   const handleNavigate = useCallback((route: RouteId) => {
     if (isAdmin) {
       setActiveRoute('admin');
+      localStorage.setItem('active-route', 'admin');
       setIsMobileSidebarOpen(false);
       return;
     }
 
     if (route === 'divulgadores' && !isDivulgador) {
-      setActiveRoute(hasAppAccess ? 'inicio' : 'assinatura');
+      const fallbackRoute = hasAppAccess ? 'inicio' : 'assinatura';
+      setActiveRoute(fallbackRoute);
+      localStorage.setItem('active-route', fallbackRoute);
       setIsMobileSidebarOpen(false);
       return;
     }
 
     const canNavigate = hasAppAccess || route === 'assinatura';
-    setActiveRoute(canNavigate ? route : 'assinatura');
+    const targetRoute = canNavigate ? route : 'assinatura';
+    setActiveRoute(targetRoute);
+    localStorage.setItem('active-route', targetRoute);
     setIsMobileSidebarOpen(false);
   }, [hasAppAccess, isAdmin, isDivulgador]);
 

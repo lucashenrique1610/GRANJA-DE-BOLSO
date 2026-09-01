@@ -476,19 +476,20 @@ export async function getWeatherData(
   lon: number,
   locationName: string
 ): Promise<UnifiedWeatherData> {
+  // Tenta Open-Meteo via proxy (principal)
   try {
     return await fetchFromOpenMeteo(lat, lon, locationName);
   } catch (primaryErr) {
+    // Fallback direto
     try {
       return await fetchFromOpenMeteoDirect(lat, lon, locationName);
     } catch (directErr) {
-      void directErr;
-    }
-    try {
-      return await fetchFromOpenWeatherProxy(lat, lon, locationName);
-    } catch (fallbackErr) {
-      void fallbackErr;
-      throw new Error('Ambas fontes de dados meteorológicas falharam');
+      // Fallback OpenWeather
+      try {
+        return await fetchFromOpenWeatherProxy(lat, lon, locationName);
+      } catch (fallbackErr) {
+        throw new Error('Ambas fontes de dados meteorológicas falharam');
+      }
     }
   }
 }
