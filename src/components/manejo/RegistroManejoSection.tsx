@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import { Calendar, Plus, CheckCircle2, FileDown, Edit3, Trash2 } from 'lucide-react';
 import {
   AnimalRecord,
@@ -35,32 +35,31 @@ interface RegistroManejoSectionProps {
   onDeleteManejoRecord: (id: string) => Promise<void> | void;
   onSaveDisponibilidadeVenda: (record: DisponibilidadeVenda) => Promise<void> | void;
   onDeleteDisponibilidadeVenda: (id: string) => Promise<void> | void;
-  onSaveFormulatedFeed: (record: FormulatedFeedStockRecord) => Promise<void> | void;
   isSyncing?: boolean;
 
-  registroSubSection?: RegistroSubSection;
-  setRegistroSubSection?: (value: RegistroSubSection) => void;
+  registroSubSection: RegistroSubSection;
+  setRegistroSubSection: (value: RegistroSubSection) => void;
 
-  editingManejoId?: string | null;
-  setEditingManejoId?: (value: string | null) => void;
-  manejoDraft?: Omit<ManejoRecord, 'id' | 'createdAt' | 'updatedAt'>;
-  setManejoDraft?: React.Dispatch<React.SetStateAction<Omit<ManejoRecord, 'id' | 'createdAt' | 'updatedAt'>>>;
-  resetManejoForm?: () => void;
+  editingManejoId: string | null;
+  setEditingManejoId: (value: string | null) => void;
+  manejoDraft: Omit<ManejoRecord, 'id' | 'createdAt' | 'updatedAt'>;
+  setManejoDraft: React.Dispatch<React.SetStateAction<Omit<ManejoRecord, 'id' | 'createdAt' | 'updatedAt'>>>;
+  resetManejoForm: () => void;
 
-  editingDisponibilidadeId?: string | null;
-  setEditingDisponibilidadeId?: (value: string | null) => void;
-  disponibilidadeDraft?: Omit<DisponibilidadeVenda, 'id' | 'createdAt' | 'updatedAt'>;
-  setDisponibilidadeDraft?: React.Dispatch<React.SetStateAction<Omit<DisponibilidadeVenda, 'id' | 'createdAt' | 'updatedAt'>>>;
-  resetDisponibilidadeForm?: () => void;
+  editingDisponibilidadeId: string | null;
+  setEditingDisponibilidadeId: (value: string | null) => void;
+  disponibilidadeDraft: Omit<DisponibilidadeVenda, 'id' | 'createdAt' | 'updatedAt'>;
+  setDisponibilidadeDraft: React.Dispatch<React.SetStateAction<Omit<DisponibilidadeVenda, 'id' | 'createdAt' | 'updatedAt'>>>;
+  resetDisponibilidadeForm: () => void;
 
-  manejoSearch?: string;
-  setManejoSearch?: (value: string) => void;
-  manejoFilters?: ManejoFilters;
-  setManejoFilters?: React.Dispatch<React.SetStateAction<ManejoFilters>>;
-  manejoSortBy?: ManejoSortBy;
-  setManejoSortBy?: (value: ManejoSortBy) => void;
-  manejoSortOrder?: ManejoSortOrder;
-  setManejoSortOrder?: (value: ManejoSortOrder) => void;
+  manejoSearch: string;
+  setManejoSearch: (value: string) => void;
+  manejoFilters: ManejoFilters;
+  setManejoFilters: React.Dispatch<React.SetStateAction<ManejoFilters>>;
+  manejoSortBy: ManejoSortBy;
+  setManejoSortBy: (value: ManejoSortBy) => void;
+  manejoSortOrder: ManejoSortOrder;
+  setManejoSortOrder: (value: ManejoSortOrder) => void;
 
   intelligentContext?: IntelligentRecommendationContext;
   activeFlow?: RecommendationFlow | null;
@@ -69,6 +68,10 @@ interface RegistroManejoSectionProps {
   isQuestionnaireComplete?: boolean;
   answerQuestion?: (questionId: string, value: any) => void;
   resetQuestionnaire?: () => void;
+
+  handleSaveManejo: (event: React.FormEvent<HTMLFormElement>) => Promise<void>;
+  handleSaveDisponibilidade: (event: React.FormEvent<HTMLFormElement>) => Promise<void>;
+  notifyValidation: (message: string) => boolean;
 }
 
 export function RegistroManejoSection(props: RegistroManejoSectionProps) {
@@ -82,51 +85,28 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
     onDeleteManejoRecord,
     onSaveDisponibilidadeVenda,
     onDeleteDisponibilidadeVenda,
-    onSaveFormulatedFeed,
     isSyncing,
+    registroSubSection,
+    setRegistroSubSection,
+    editingManejoId,
+    setEditingManejoId,
+    manejoDraft,
+    setManejoDraft,
+    editingDisponibilidadeId,
+    setEditingDisponibilidadeId,
+    disponibilidadeDraft,
+    setDisponibilidadeDraft,
+    manejoSearch,
+    setManejoSearch,
+    manejoFilters,
+    setManejoFilters,
+    manejoSortBy,
+    setManejoSortBy,
+    manejoSortOrder,
+    setManejoSortOrder,
+    resetManejoForm,
+    resetDisponibilidadeForm,
   } = props;
-
-  const [localRegistroSubSection, setLocalRegistroSubSection] = useState<RegistroSubSection>('form');
-  const [localEditingManejoId, setLocalEditingManejoId] = useState<string | null>(null);
-  const [localManejoDraft, setLocalManejoDraft] = useState<Omit<ManejoRecord, 'id' | 'createdAt' | 'updatedAt'>>(emptyManejoDraft);
-  const [localEditingDisponibilidadeId, setLocalEditingDisponibilidadeId] = useState<string | null>(null);
-  const [localDisponibilidadeDraft, setLocalDisponibilidadeDraft] = useState<Omit<DisponibilidadeVenda, 'id' | 'createdAt' | 'updatedAt'>>(emptyDisponibilidadeDraft);
-  const [localManejoSearch, setLocalManejoSearch] = useState('');
-  const [localManejoFilters, setLocalManejoFilters] = useState<ManejoFilters>({ animalId: '', turno: '', fromDate: '', toDate: '' });
-  const [localManejoSortBy, setLocalManejoSortBy] = useState<ManejoSortBy>('date');
-  const [localManejoSortOrder, setLocalManejoSortOrder] = useState<ManejoSortOrder>('desc');
-
-  const registroSubSection = props.registroSubSection ?? localRegistroSubSection;
-  const setRegistroSubSection = props.setRegistroSubSection ?? setLocalRegistroSubSection;
-
-  const editingManejoId = props.editingManejoId ?? localEditingManejoId;
-  const setEditingManejoId = props.setEditingManejoId ?? setLocalEditingManejoId;
-  const manejoDraft = props.manejoDraft ?? localManejoDraft;
-  const setManejoDraft = props.setManejoDraft ?? setLocalManejoDraft;
-
-  const editingDisponibilidadeId = props.editingDisponibilidadeId ?? localEditingDisponibilidadeId;
-  const setEditingDisponibilidadeId = props.setEditingDisponibilidadeId ?? setLocalEditingDisponibilidadeId;
-  const disponibilidadeDraft = props.disponibilidadeDraft ?? localDisponibilidadeDraft;
-  const setDisponibilidadeDraft = props.setDisponibilidadeDraft ?? setLocalDisponibilidadeDraft;
-
-  const manejoSearch = props.manejoSearch ?? localManejoSearch;
-  const setManejoSearch = props.setManejoSearch ?? setLocalManejoSearch;
-  const manejoFilters = props.manejoFilters ?? localManejoFilters;
-  const setManejoFilters = props.setManejoFilters ?? setLocalManejoFilters;
-  const manejoSortBy = props.manejoSortBy ?? localManejoSortBy;
-  const setManejoSortBy = props.setManejoSortBy ?? setLocalManejoSortBy;
-  const manejoSortOrder = props.manejoSortOrder ?? localManejoSortOrder;
-  const setManejoSortOrder = props.setManejoSortOrder ?? setLocalManejoSortOrder;
-
-  const resetManejoForm = props.resetManejoForm ?? (() => {
-    setEditingManejoId(null);
-    setManejoDraft(emptyManejoDraft);
-  });
-
-  const resetDisponibilidadeForm = props.resetDisponibilidadeForm ?? (() => {
-    setEditingDisponibilidadeId(null);
-    setDisponibilidadeDraft(emptyDisponibilidadeDraft);
-  });
 
   const {
     intelligentContext,
@@ -136,12 +116,10 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
     isQuestionnaireComplete = true,
     answerQuestion,
     resetQuestionnaire,
+    handleSaveManejo,
+    handleSaveDisponibilidade,
+    notifyValidation,
   } = props;
-
-  const notifyValidation = useCallback((message: string) => {
-    alert(message);
-    return false;
-  }, []);
 
   const animalMap = useMemo(() => new Map(animals.map((animal) => [animal.id, animal])), [animals]);
 
@@ -219,78 +197,6 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
 
     return results;
   }, [manejoRecords, manejoSearch, manejoFilters, manejoSortBy, manejoSortOrder, animalMap]);
-
-  const handleSaveManejo = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!manejoDraft.date) return notifyValidation('Informe a data do registro.');
-    if (!manejoDraft.animalId) return notifyValidation('Selecione o lote.');
-    if (manejoDraft.ovosColetados < 0) return notifyValidation('A quantidade de ovos coletados não pode ser negativa.');
-    if (manejoDraft.ovosDanificados < 0) return notifyValidation('A quantidade de ovos danificados não pode ser negativa.');
-    if (manejoDraft.ovosDanificados > manejoDraft.ovosColetados) {
-      return notifyValidation('A quantidade de ovos danificados não pode ser maior que a coletada.');
-    }
-    if (manejoDraft.racaoKg < 0) return notifyValidation('A quantidade de ração não pode ser negativa.');
-    if (manejoDraft.pesoMedioOvos < 0) return notifyValidation('O peso médio não pode ser negativo.');
-
-    if (manejoDraft.formulationId && manejoDraft.racaoKg > 0) {
-      const existingStock = formulatedFeedStock.filter(
-        stock => stock.formulationId === manejoDraft.formulationId
-      );
-      
-      if (existingStock.length > 0) {
-        let remainingToDeduct = manejoDraft.racaoKg;
-        const sortedStock = [...existingStock].sort(
-          (a, b) => new Date(b.producedAt).getTime() - new Date(a.producedAt).getTime()
-        );
-        
-        for (const stockItem of sortedStock) {
-          if (remainingToDeduct <= 0) break;
-          
-          if (stockItem.quantityKg <= remainingToDeduct) {
-            remainingToDeduct -= stockItem.quantityKg;
-            await onSaveFormulatedFeed({
-              ...stockItem,
-              quantityKg: 0
-            });
-          } else {
-            await onSaveFormulatedFeed({
-              ...stockItem,
-              quantityKg: stockItem.quantityKg - remainingToDeduct
-            });
-            remainingToDeduct = 0;
-          }
-        }
-      }
-    }
-
-    await onSaveManejoRecord({
-      ...manejoDraft,
-      id: editingManejoId ?? crypto.randomUUID(),
-      createdAt: editingManejoId
-        ? manejoRecords.find((item) => item.id === editingManejoId)?.createdAt ?? new Date().toISOString()
-        : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-    resetManejoForm();
-  };
-
-  const handleSaveDisponibilidade = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!disponibilidadeDraft.date) return notifyValidation('Informe a data.');
-    if (disponibilidadeDraft.galinhasVivas < 0) return notifyValidation('A quantidade de galinhas vivas não pode ser negativa.');
-    if (disponibilidadeDraft.galinhasLimpas < 0) return notifyValidation('A quantidade de galinhas limpas não pode ser negativa.');
-    if (disponibilidadeDraft.camaAviarioUnidades < 0) return notifyValidation('As unidades de cama de aviário não podem ser negativas.');
-
-    await onSaveDisponibilidadeVenda({
-      ...disponibilidadeDraft,
-      id: editingDisponibilidadeId ?? crypto.randomUUID(),
-      createdAt: editingDisponibilidadeId
-        ? disponibilidadeVenda.find((item) => item.id === editingDisponibilidadeId)?.createdAt ?? new Date().toISOString()
-        : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-    resetDisponibilidadeForm();
-  };
 
   return (
     <section className="app-section-card">

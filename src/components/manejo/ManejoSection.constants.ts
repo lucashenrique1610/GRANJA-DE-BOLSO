@@ -11,7 +11,9 @@ import {
   MortalityCause,
   MortalityCauseStatus,
   VeterinaryStockCategory,
+  VaccineApplicationMethod,
 } from '@/types';
+import { APPLICATION_METHOD_LABELS } from '@/lib/vaccineCaipiraMG';
 
 export const TURNO_LABELS: Record<string, string> = {
   manha: 'Manhã',
@@ -71,11 +73,51 @@ export const HEALTH_PROCEDURE_OPTIONS = [
   { value: 'monitoramento', label: 'Monitoramento' },
 ];
 
+export const APPLICATION_METHOD_OPTIONS: { value: VaccineApplicationMethod | 'outro'; label: string }[] = [
+  { value: 'agua_bebida', label: APPLICATION_METHOD_LABELS.agua_bebida },
+  { value: 'ocular', label: APPLICATION_METHOD_LABELS.ocular },
+  { value: 'spray', label: APPLICATION_METHOD_LABELS.spray },
+  { value: 'subcutanea', label: APPLICATION_METHOD_LABELS.subcutanea },
+  { value: 'intramuscular', label: APPLICATION_METHOD_LABELS.intramuscular },
+  { value: 'puncao_asa', label: APPLICATION_METHOD_LABELS.puncao_asa },
+  { value: 'outro', label: 'Outro' },
+];
+
+export function buildHealthTitle(
+  draft: Pick<HealthRecord, 'procedureType' | 'treatmentType' | 'productName' | 'animalId'>,
+  animalTag?: string,
+): string {
+  const normalizedProcedureType = normalizeHealthProcedureType(draft.procedureType);
+  const procedureLabel = HEALTH_PROCEDURE_LABELS[normalizedProcedureType] ?? 'Intervenção de Saúde';
+
+  if (normalizedProcedureType === 'tratamento') {
+    const treatmentLabel = draft.treatmentType === 'vacina' ? 'Vacinação' : draft.treatmentType === 'medicamento' ? 'Medicação' : 'Tratamento';
+    const product = draft.productName?.trim();
+    if (product && animalTag) {
+      return `${treatmentLabel}: ${product} • ${animalTag}`;
+    }
+    if (product) {
+      return `${treatmentLabel}: ${product}`;
+    }
+    if (animalTag) {
+      return `${treatmentLabel} no lote ${animalTag}`;
+    }
+    return treatmentLabel;
+  }
+
+  if (normalizedProcedureType === 'consulta') {
+    return animalTag ? `Consulta Veterinária • ${animalTag}` : 'Consulta Veterinária';
+  }
+
+  return animalTag ? `Monitoramento • ${animalTag}` : 'Monitoramento de Saúde';
+}
+
 export const emptyGalpaoDraft: Omit<GalpaoRecord, 'id' | 'createdAt'> = {
   name: '',
   code: '',
   capacity: 0,
   currentBirdCount: 0,
+  lotes: [],
   mortalityThresholdPercent: 5,
   location: '',
   notes: '',
@@ -176,10 +218,16 @@ export function matchesDateRange(value: string, from: string, to: string) {
 }
 
 function getLotesFromGalpao(galpao: GalpaoRecord) {
+  // Usa o campo nativo lotes com fallback para o formato JSON antigo
+  if (Array.isArray(galpao.lotes) && galpao.lotes.length > 0) {
+    return galpao.lotes;
+  }
+
+  // Fallback para migração de dados antigos
   try {
     const parsed = JSON.parse(galpao.notes);
-    if (Array.isArray(parsed.lotes)) {
-      return parsed.lotes as { id: string; tag: string; lot: string; quantity: number; currentQuantity?: number }[];
+    if (Array.isArray(parsed.lotes) && parsed.lotes.length > 0) {
+      return parsed.lotes.map((lote: any) => lote.id);
     }
   } catch {
     // ignore
@@ -190,7 +238,7 @@ function getLotesFromGalpao(galpao: GalpaoRecord) {
 export function findGalpaoForAnimal(animalId: string, galpoes: GalpaoRecord[]) {
   return galpoes.find((galpao) => {
     const lotes = getLotesFromGalpao(galpao);
-    return lotes.some((lote) => lote.id === animalId);
+    return lotes.includes(animalId);
   });
 }
 

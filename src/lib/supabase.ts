@@ -369,6 +369,7 @@ interface SupabaseFormulationRow {
   phase: string;
   animal_id?: string;
   ingredients: any;
+  nutritional_snapshot?: any;
   is_active: boolean;
 }
 
@@ -458,15 +459,30 @@ function mapPurchaseRow(row: SupabasePurchaseRow): PurchaseRecord {
 }
 
 function mapGalpaoRow(row: SupabaseGalpaoRow): GalpaoRecord {
+  // Migrar dados do formato JSON no notes para o novo campo lotes
+  let lotes: string[] = [];
+  let notes = row.notes || '';
+
+  try {
+    const parsed = JSON.parse(row.notes);
+    if (Array.isArray(parsed.lotes) && parsed.lotes.length > 0) {
+      lotes = parsed.lotes.map((lote: any) => lote.id);
+      notes = ''; // Limpa o notes após migração
+    }
+  } catch {
+    // Ignora erros de parsing, mantém lotes vazio
+  }
+
   return {
     id: row.id,
     name: row.name,
     code: row.code,
     capacity: Number(row.capacity ?? 0),
     currentBirdCount: Number(row.current_bird_count ?? 0),
+    lotes,
     mortalityThresholdPercent: Number(row.mortality_threshold_percent ?? 5),
     location: row.location,
-    notes: row.notes,
+    notes,
     createdAt: row.created_at ?? new Date().toISOString(),
   };
 }
@@ -632,6 +648,7 @@ function mapFormulationRow(row: SupabaseFormulationRow): FormulationRecord {
     phase: row.phase as FormulationRecord['phase'],
     animalId: (row as any).animal_id,
     ingredients: row.ingredients,
+    nutritionalSnapshot: (row as any).nutritional_snapshot || undefined,
     isActive: Boolean(row.is_active),
     createdAt: row.created_at ?? new Date().toISOString(),
   };
@@ -657,8 +674,37 @@ function normalizeBackupSnapshot(snapshot: BackupSnapshot): BackupSnapshot {
         ? fallbackPalette
         : 'blue';
 
+  // Migrar galpoes do formato JSON para o novo formato
+  const migratedGalpoes = (snapshot?.galpoes || []).map((galpao) => {
+    // Se já tiver o campo lotes e não estiver vazio, retorna como está
+    if (Array.isArray(galpao.lotes) && galpao.lotes.length > 0) {
+      return galpao;
+    }
+
+    // Tenta migrar do formato JSON no notes
+    try {
+      const parsed = JSON.parse(galpao.notes);
+      if (Array.isArray(parsed.lotes) && parsed.lotes.length > 0) {
+        return {
+          ...galpao,
+          lotes: parsed.lotes.map((lote: any) => lote.id),
+          notes: '', // Limpa o notes após migração
+        };
+      }
+    } catch {
+      // Ignora erros de parsing
+    }
+
+    // Se não conseguir migrar, retorna com lotes vazio
+    return {
+      ...galpao,
+      lotes: [],
+      notes: '',
+    };
+  });
+
   return {
-    version: 1,
+    version: 2,
     exportedAt: snapshot?.exportedAt || new Date().toISOString(),
     personal: {
       fullName: snapshot?.personal?.fullName || '',
@@ -710,7 +756,7 @@ function normalizeBackupSnapshot(snapshot: BackupSnapshot): BackupSnapshot {
     animals: Array.isArray(snapshot?.animals) ? snapshot.animals : [],
     clients: Array.isArray(snapshot?.clients) ? snapshot.clients : [],
     suppliers: Array.isArray(snapshot?.suppliers) ? snapshot.suppliers : [],
-    galpoes: Array.isArray(snapshot?.galpoes) ? snapshot.galpoes : [],
+    galpoes: migratedGalpoes,
     healthProfessionals: Array.isArray(snapshot?.healthProfessionals) ? snapshot.healthProfessionals : [],
     healthRecords: Array.isArray(snapshot?.healthRecords) ? snapshot.healthRecords : [],
     veterinaryStock: Array.isArray(snapshot?.veterinaryStock) ? snapshot.veterinaryStock : [],
@@ -750,7 +796,7 @@ function validateBackupSnapshot(snapshot: BackupSnapshot): BackupSnapshot {
     throw new Error('Arquivo de backup inválido. Estrutura principal não reconhecida.');
   }
 
-  if (snapshot.version !== 1) {
+  if (snapshot.version !== 1 && snapshot.version !== 2) {
     throw new Error('Versão de backup não suportada. Gere um novo backup antes de restaurar.');
   }
 
@@ -1736,6 +1782,7 @@ export async function upsertMyGalpao(record: GalpaoRecord) {
     code: record.code,
     capacity: record.capacity,
     current_bird_count: record.currentBirdCount,
+    lotes: record.lotes,
     mortality_threshold_percent: record.mortalityThresholdPercent,
     location: record.location,
     notes: record.notes,
@@ -2291,6 +2338,23 @@ export async function upsertMyFormulacao(record: FormulationRecord) {
     payload.animal_id = record.animalId;
   }
   
+  // Testa se a coluna nutritional_snapshot existe
+  let hasNutritionalSnapshotColumn = false;
+  try {
+    const { data: testData, error: testError } = await sb.from('formulacoes').select('nutritional_snapshot').limit(1);
+    if (!testError) {
+      hasNutritionalSnapshotColumn = true;
+    } else {
+      console.warn('[DEBUG] Coluna nutritional_snapshot NÃO existe:', testError);
+    }
+  } catch (e) {
+    console.warn('[DEBUG] Erro ao testar coluna nutritional_snapshot:', e);
+  }
+
+  if (hasNutritionalSnapshotColumn && record.nutritionalSnapshot) {
+    payload.nutritional_snapshot = record.nutritionalSnapshot;
+  }
+  
   // Tenta adicionar granja_id
   try {
     const { error: testError } = await sb.from('formulacoes').select('granja_id').limit(1);
@@ -2733,6 +2797,7 @@ export async function restoreMyBackupSnapshot(snapshot: BackupSnapshot) {
       code: record.code,
       capacity: record.capacity,
       current_bird_count: record.currentBirdCount,
+      lotes: record.lotes,
       mortality_threshold_percent: record.mortalityThresholdPercent,
       location: record.location,
       notes: record.notes,

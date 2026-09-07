@@ -47,6 +47,8 @@ import {
   getBirdAgeInDays,
   getPhaseByAge,
   getHealthProcedureLabel,
+  validateHealthRecord,
+  deductFeedStockFIFO,
 } from '@/lib/manejo';
 import { readWeatherCache } from '@/lib/weather';
 import { exportRowsToExcel, exportRowsToPdf } from '@/lib/exportUtils';
@@ -73,6 +75,8 @@ import {
   currencyFormatter,
   numberFormatter,
   matchesDateRange,
+  buildHealthTitle,
+  HEALTH_PROCEDURE_LABELS,
 } from '@/components/manejo/ManejoSection.constants';
 
 export type ManejoSection = 'registro' | 'disponibilidade' | 'historico' | 'recomendacoes' | 'saude' | 'mortalidade';
@@ -664,34 +668,17 @@ export default function ManejoPage({
     if (manejoDraft.racaoKg < 0) return notifyValidation('A quantidade de ração não pode ser negativa.');
     if (manejoDraft.pesoMedioOvos < 0) return notifyValidation('O peso médio não pode ser negativo.');
 
+    // Usa a nova função dedicada de baixa de estoque com rollback
     if (manejoDraft.formulationId && manejoDraft.racaoKg > 0) {
-      const existingStock = formulatedFeedStock.filter(
-        stock => stock.formulationId === manejoDraft.formulationId
+      const deductionResult = await deductFeedStockFIFO(
+        manejoDraft.formulationId,
+        manejoDraft.racaoKg,
+        formulatedFeedStock,
+        onSaveFormulatedFeed,
       );
-      
-      if (existingStock.length > 0) {
-        let remainingToDeduct = manejoDraft.racaoKg;
-        const sortedStock = [...existingStock].sort(
-          (a, b) => new Date(b.producedAt).getTime() - new Date(a.producedAt).getTime()
-        );
-        
-        for (const stockItem of sortedStock) {
-          if (remainingToDeduct <= 0) break;
-          
-          if (stockItem.quantityKg <= remainingToDeduct) {
-            remainingToDeduct -= stockItem.quantityKg;
-            await onSaveFormulatedFeed({
-              ...stockItem,
-              quantityKg: 0
-            });
-          } else {
-            await onSaveFormulatedFeed({
-              ...stockItem,
-              quantityKg: stockItem.quantityKg - remainingToDeduct
-            });
-            remainingToDeduct = 0;
-          }
-        }
+
+      if (!deductionResult.success) {
+        return notifyValidation(deductionResult.errorMessage || 'Erro ao baixar estoque de ração.');
       }
     }
 
@@ -821,6 +808,7 @@ export default function ManejoPage({
     }
 
     const animal = animalMap.get(healthDraft.animalId);
+    const animalTag = animal?.tag;
     const normalizedAffectedBirdCount =
       normalizedProcedureType === 'consulta'
         ? (animal ? getAnimalCurrentQuantity(animal) : 0)
@@ -831,10 +819,9 @@ export default function ManejoPage({
       return false;
     }
 
-    await onSaveHealthRecord({
+    const recordDraft: HealthRecord = {
       ...healthDraft,
       procedureType: normalizedProcedureType as HealthRecord['procedureType'],
-      title: healthDraft.title.trim() || getHealthProcedureLabel(normalizedProcedureType),
       galpaoId: normalizedProcedureType === 'monitoramento' ? undefined : healthDraft.galpaoId,
       professionalId: requiresProfessional ? healthDraft.professionalId : undefined,
       affectedBirdCount: normalizedProcedureType === 'monitoramento' ? undefined : normalizedAffectedBirdCount,
@@ -849,11 +836,41 @@ export default function ManejoPage({
         normalizedProcedureType === 'consulta'
           ? (healthDraft.consultationCost ?? 0)
           : (healthDraft.estimatedCost ?? 0),
+      title: healthDraft.title.trim() || buildHealthTitle(healthDraft, animalTag),
       id: editingHealthId ?? crypto.randomUUID(),
       createdAt: editingHealthId
         ? healthRecords.find((item) => item.id === editingHealthId)?.createdAt ?? new Date().toISOString()
         : new Date().toISOString(),
-    });
+    };
+
+    const centralizedValidation = validateHealthRecord(
+      recordDraft,
+      animals,
+      healthProfessionals,
+    );
+    if (!centralizedValidation.valid) {
+      for (const errorMessage of centralizedValidation.errors) {
+        notifyValidation(errorMessage);
+      }
+      return false;
+    }
+
+    try {
+      await onSaveHealthRecord(recordDraft);
+      const actionLabel = editingHealthId ? 'atualizado' : 'salvo';
+      toast.success(
+        `Registro de saúde ${actionLabel} com sucesso`,
+        `Procedimento: ${HEALTH_PROCEDURE_LABELS[normalizedProcedureType] ?? normalizedProcedureType}${animalTag ? ` • Lote ${animalTag}` : ''}`,
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Tente novamente em alguns instantes.';
+      toast.error(
+        'Falha ao salvar registro de saúde',
+        detail,
+      );
+      return false;
+    }
+
     resetHealthForm();
     return true;
   };
@@ -1086,11 +1103,10 @@ export default function ManejoPage({
           disponibilidadeVenda={disponibilidadeVenda}
           formulations={formulations}
           formulatedFeedStock={formulatedFeedStock}
-          onSaveManejoRecord={handleSaveManejo}
+          onSaveManejoRecord={onSaveManejoRecord}
           onDeleteManejoRecord={onDeleteManejoRecord}
-          onSaveDisponibilidadeVenda={handleSaveDisponibilidade}
+          onSaveDisponibilidadeVenda={onSaveDisponibilidadeVenda}
           onDeleteDisponibilidadeVenda={onDeleteDisponibilidadeVenda}
-          onSaveFormulatedFeed={onSaveFormulatedFeed}
           isSyncing={isSyncing}
           registroSubSection={registroSubSection}
           setRegistroSubSection={setRegistroSubSection}
@@ -1119,6 +1135,9 @@ export default function ManejoPage({
           isQuestionnaireComplete={isQuestionnaireComplete}
           answerQuestion={answerQuestion}
           resetQuestionnaire={resetQuestionnaire}
+          handleSaveManejo={handleSaveManejo}
+          handleSaveDisponibilidade={handleSaveDisponibilidade}
+          notifyValidation={notifyValidation}
         />
       )}
 

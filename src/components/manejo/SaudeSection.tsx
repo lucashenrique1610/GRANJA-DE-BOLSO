@@ -20,6 +20,7 @@ import {
   HEALTH_RECOVERY_LABELS,
   ACCESS_LABELS,
   HEALTH_PROCEDURE_OPTIONS,
+  APPLICATION_METHOD_OPTIONS,
   findGalpaoForAnimal,
   normalizeHealthProcedureType,
 } from './ManejoSection.constants';
@@ -568,11 +569,11 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
                     className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
                   >
                     <option value="">Selecione</option>
-                    <option value="água">Na água</option>
-                    <option value="seringa">Seringa</option>
-                    <option value="oral">Via oral</option>
-                    <option value="injeção">Injeção</option>
-                    <option value="outro">Outro</option>
+                    {APPLICATION_METHOD_OPTIONS.map(({ value, label }) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
                   </select>
                 </label>
 

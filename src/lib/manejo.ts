@@ -7,6 +7,7 @@ import {
   MortalityRecord,
   VeterinaryStockRecord,
   NutritionalPhase,
+  FormulatedFeedStockRecord,
 } from '@/types';
 
 const DAY_IN_MS = 1000 * 60 * 60 * 24;
@@ -549,5 +550,115 @@ export function getHealthProcedureLabel(type: string): string {
     outro: 'Outro',
   };
   return labels[type] || type;
+}
+
+/**
+ * Tipos para o resultado da baixa de estoque
+ */
+export interface StockDeductionResult {
+  success: boolean;
+  deductedAmount: number;
+  errorMessage?: string;
+  modifiedStockItems: FormulatedFeedStockRecord[];
+}
+
+/**
+ * Realiza baixa de estoque de ração formulada usando algoritmo FIFO
+ * Com rollback manual em caso de falha
+ */
+export async function deductFeedStockFIFO(
+  formulationId: string,
+  amountToDeduct: number,
+  formulatedFeedStock: FormulatedFeedStockRecord[],
+  onSaveFormulatedFeed: (record: FormulatedFeedStockRecord) => Promise<void> | void,
+): Promise<StockDeductionResult> {
+  if (amountToDeduct <= 0) {
+    return {
+      success: true,
+      deductedAmount: 0,
+      modifiedStockItems: [],
+    };
+  }
+
+  const existingStock = formulatedFeedStock.filter(
+    stock => stock.formulationId === formulationId
+  );
+
+  if (existingStock.length === 0) {
+    return {
+      success: false,
+      deductedAmount: 0,
+      errorMessage: 'Não há estoque de ração formulada disponível para esta formulação.',
+      modifiedStockItems: [],
+    };
+  }
+
+  const totalAvailable = existingStock.reduce((sum, stock) => sum + stock.quantityKg, 0);
+  if (totalAvailable < amountToDeduct) {
+    return {
+      success: false,
+      deductedAmount: 0,
+      errorMessage: `Estoque insuficiente. Disponível: ${totalAvailable.toFixed(1)}kg, Solicitado: ${amountToDeduct.toFixed(1)}kg`,
+      modifiedStockItems: [],
+    };
+  }
+
+  // Ordena por data de produção (mais antigo primeiro) - FIFO
+  const sortedStock = [...existingStock].sort(
+    (a, b) => new Date(a.producedAt).getTime() - new Date(b.producedAt).getTime()
+  );
+
+  const modifiedStockItems: FormulatedFeedStockRecord[] = [];
+  const originalQuantities = new Map(sortedStock.map(item => [item.id, item.quantityKg]));
+  let remainingToDeduct = amountToDeduct;
+
+  try {
+    for (const stockItem of sortedStock) {
+      if (remainingToDeduct <= 0) break;
+
+      if (stockItem.quantityKg <= remainingToDeduct) {
+        // Deduz todo o estoque deste item
+        remainingToDeduct -= stockItem.quantityKg;
+        const updatedItem = { ...stockItem, quantityKg: 0 };
+        await onSaveFormulatedFeed(updatedItem);
+        modifiedStockItems.push(updatedItem);
+      } else {
+        // Deduz parcialmente e finaliza
+        const updatedItem = { ...stockItem, quantityKg: stockItem.quantityKg - remainingToDeduct };
+        await onSaveFormulatedFeed(updatedItem);
+        modifiedStockItems.push(updatedItem);
+        remainingToDeduct = 0;
+      }
+    }
+
+    const actualDeducted = amountToDeduct - remainingToDeduct;
+    return {
+      success: true,
+      deductedAmount: actualDeducted,
+      modifiedStockItems,
+    };
+
+  } catch (error) {
+    // Rollback manual: restaura as quantidades originais
+    console.error('Erro durante baixa de estoque, iniciando rollback:', error);
+    
+    for (const originalItem of modifiedStockItems) {
+      try {
+        const originalQuantity = originalQuantities.get(originalItem.id);
+        if (originalQuantity !== undefined) {
+          await onSaveFormulatedFeed({ ...originalItem, quantityKg: originalQuantity });
+        }
+      } catch (rollbackError) {
+        console.error('Erro durante rollback:', rollbackError);
+      }
+    }
+
+    return {
+      success: false,
+      deductedAmount: 0,
+      errorMessage: error instanceof Error ? error.message : 'Erro desconhecido durante baixa de estoque',
+      modifiedStockItems: [],
+    };
+  }
 }
 

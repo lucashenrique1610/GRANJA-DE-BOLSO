@@ -18,9 +18,10 @@ const emptyValues: Omit<GalpaoRecord, 'id' | 'createdAt'> = {
   code: '',
   capacity: 0,
   currentBirdCount: 0,
+  lotes: [],
   mortalityThresholdPercent: 5,
   location: '',
-  notes: JSON.stringify({ lotes: [] }),
+  notes: '',
 };
 
 const columns: Array<CadastroColumn<GalpaoRecord> & { key: string }> = [
@@ -30,53 +31,65 @@ const columns: Array<CadastroColumn<GalpaoRecord> & { key: string }> = [
   { key: 'capacity', label: 'Capacidade' },
   { key: 'currentBirdCount', label: 'Aves atuais' },
   {
-    key: 'notes',
+    key: 'lotes',
     label: 'Lotes',
     render: (record) => {
-      try {
-        const parsed = JSON.parse(record.notes);
-        if (Array.isArray(parsed.lotes) && parsed.lotes.length > 0) {
-          return parsed.lotes.map((lote: any) => lote.tag || lote.lot).join(', ');
-        }
-      } catch {
-        // ignore
+      if (Array.isArray(record.lotes) && record.lotes.length > 0) {
+        return record.lotes.join(', ');
       }
       return '-';
     },
   },
 ];
 
-interface LoteSelecionado {
-  id: string;
-  tag: string;
-  lot: string;
-  quantity: number;
-  currentQuantity?: number;
-}
-
-function getLotsFromNotes(notes: string): LoteSelecionado[] {
-  try {
-    const parsed = JSON.parse(notes);
-    if (Array.isArray(parsed.lotes)) {
-      return parsed.lotes;
+function calculateCurrentBirdCount(loteIds: string[], animals: AnimalRecord[]) {
+  return loteIds.reduce((total, loteId) => {
+    const animal = animals.find((a) => a.id === loteId);
+    if (animal) {
+      const quantity = animal.currentQuantity ?? animal.quantity;
+      return total + quantity;
     }
-  } catch {
-    // ignore
-  }
-  return [];
-}
-
-function calculateCurrentBirdCount(lotes: LoteSelecionado[]) {
-  return lotes.reduce((total, lote) => {
-    const quantity = lote.currentQuantity ?? lote.quantity;
-    return total + quantity;
+    return total;
   }, 0);
 }
 
-function getSearchableText(record: GalpaoRecord) {
-  const lotes = getLotsFromNotes(record.notes);
-  const lotesText = lotes.map((l) => l.tag || l.lot).join(' ');
+function getSearchableText(record: GalpaoRecord, animals: AnimalRecord[]) {
+  const lotesText = record.lotes
+    .map((loteId) => {
+      const animal = animals.find((a) => a.id === loteId);
+      return animal ? animal.tag : '';
+    })
+    .join(' ');
   return [record.name, record.code, record.location, lotesText].join(' ');
+}
+
+// Função de migração para converter dados do formato JSON para o novo formato
+function migrateGalpaoRecord(record: GalpaoRecord): GalpaoRecord {
+  // Se já tiver o campo lotes e não estiver vazio, retorna como está
+  if (Array.isArray(record.lotes) && record.lotes.length > 0) {
+    return record;
+  }
+
+  // Tenta migrar do formato JSON no notes
+  try {
+    const parsed = JSON.parse(record.notes);
+    if (Array.isArray(parsed.lotes) && parsed.lotes.length > 0) {
+      return {
+        ...record,
+        lotes: parsed.lotes.map((lote: any) => lote.id),
+        notes: '', // Limpa o notes após migração
+      };
+    }
+  } catch {
+    // Ignora erros de parsing
+  }
+
+  // Se não conseguir migrar, retorna com lotes vazio
+  return {
+    ...record,
+    lotes: [],
+    notes: '',
+  };
 }
 
 function getSummary(items: GalpaoRecord[]) {
@@ -112,44 +125,34 @@ export default function GalpoesPage({
   errorMessage,
   onRetry,
 }: GalpoesPageProps) {
+  // Migrar registros para o novo formato
+  const migratedRecords = records.map(migrateGalpaoRecord);
+
   const renderFormInsights = useCallback(
     (
       draft: Omit<GalpaoRecord, 'id' | 'createdAt'>,
       setDraft: React.Dispatch<React.SetStateAction<Omit<GalpaoRecord, 'id' | 'createdAt'>>>,
     ) => {
-      const lotesSelecionados = getLotsFromNotes(draft.notes);
       const lotesDisponiveis = animals.filter(
-        (animal) => !lotesSelecionados.some((l) => l.id === animal.id),
+        (animal) => !draft.lotes.includes(animal.id),
       );
 
       const handleAddLote = (animalId: string) => {
-        const animal = animals.find((a) => a.id === animalId);
-        if (!animal) return;
-
-        const novosLotes = [
-          ...lotesSelecionados,
-          {
-            id: animal.id,
-            tag: animal.tag,
-            lot: animal.lot,
-            quantity: animal.quantity,
-            currentQuantity: animal.currentQuantity,
-          },
-        ];
-        const novoTotal = calculateCurrentBirdCount(novosLotes);
+        const novosLotes = [...draft.lotes, animalId];
+        const novoTotal = calculateCurrentBirdCount(novosLotes, animals);
         setDraft({
           ...draft,
-          notes: JSON.stringify({ lotes: novosLotes }),
+          lotes: novosLotes,
           currentBirdCount: novoTotal,
         });
       };
 
       const handleRemoveLote = (animalId: string) => {
-        const novosLotes = lotesSelecionados.filter((l) => l.id !== animalId);
-        const novoTotal = calculateCurrentBirdCount(novosLotes);
+        const novosLotes = draft.lotes.filter((l) => l !== animalId);
+        const novoTotal = calculateCurrentBirdCount(novosLotes, animals);
         setDraft({
           ...draft,
-          notes: JSON.stringify({ lotes: novosLotes }),
+          lotes: novosLotes,
           currentBirdCount: novoTotal,
         });
       };
@@ -185,24 +188,28 @@ export default function GalpoesPage({
             </div>
 
             <div className="space-y-2">
-              {lotesSelecionados.map((lote) => (
-                <div
-                  key={lote.id}
-                  className="flex items-center justify-between rounded-2xl border border-gray-200 bg-slate-50 p-3"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-[#0f1c2b]">{lote.tag}</p>
-                    <p className="text-xs text-gray-500">{lote.currentQuantity ?? lote.quantity} aves</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveLote(lote.id)}
-                    className="px-3 py-1 rounded-full border border-red-200 text-red-600 text-xs font-bold hover:bg-red-50"
+              {draft.lotes.map((loteId) => {
+                const animal = animals.find((a) => a.id === loteId);
+                if (!animal) return null;
+                return (
+                  <div
+                    key={loteId}
+                    className="flex items-center justify-between rounded-2xl border border-gray-200 bg-slate-50 p-3"
                   >
-                    Remover
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <p className="text-sm font-semibold text-[#0f1c2b]">{animal.tag}</p>
+                      <p className="text-xs text-gray-500">{animal.currentQuantity ?? animal.quantity} aves</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveLote(loteId)}
+                      className="px-3 py-1 rounded-full border border-red-200 text-red-600 text-xs font-bold hover:bg-red-50"
+                    >
+                      Remover
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -229,11 +236,11 @@ export default function GalpoesPage({
       searchPlaceholder="Buscar por nome, código, localização ou lotes"
       formTitle="Novo cadastro de galpão"
       itemLabel="galpão"
-      records={records}
+      records={migratedRecords}
       emptyValues={emptyValues}
       fields={galpaoFields}
       columns={columns}
-      getSearchableText={getSearchableText}
+      getSearchableText={(record) => getSearchableText(record, animals)}
       getSummary={getSummary}
       renderFormInsights={renderFormInsights}
       onSave={onSave}

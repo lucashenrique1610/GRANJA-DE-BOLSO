@@ -204,6 +204,7 @@ export interface GalpaoRecord {
   code: string;
   capacity: number;
   currentBirdCount: number;
+  lotes: string[];
   mortalityThresholdPercent: number;
   location: string;
   notes: string;
@@ -410,6 +411,18 @@ export interface FormulationRecord {
   phase: NutritionalPhase;
   animalId?: string;
   ingredients: FormulationIngredient[];
+  nutritionalSnapshot?: {
+    protein: number;
+    energy: number;
+    calcium: number;
+    phosphorus: number;
+    methionine: number;
+    metCis: number;
+    lysine: number;
+    fiber: number;
+    totalPercentage: number;
+    costPerKg: number;
+  };
   isActive: boolean;
   createdAt: string;
 }
@@ -494,7 +507,7 @@ export interface InvestmentProject {
 }
 
 export interface BackupSnapshot {
-  version: 1;
+  version: 2;
   exportedAt: string;
   personal: Omit<UserPersonalData, 'password'>;
   farmProfile: FarmProfileData;

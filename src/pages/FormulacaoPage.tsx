@@ -160,7 +160,7 @@ export default function FormulacaoPage({
       protein: 0,
       energy: 0,
       calcium: 0,
-      phosphorusAvailable: 0,
+      phosphorus: 0,
       methionine: 0,
       metCis: 0,
       lysine: 0,
@@ -177,7 +177,7 @@ export default function FormulacaoPage({
         totals.protein += (ingredient.protein * fi.percentage) / 100;
         totals.energy += (ingredient.energy * fi.percentage) / 100;
         totals.calcium += (ingredient.calcium * fi.percentage) / 100;
-        totals.phosphorusAvailable += (ingredient.phosphorusAvailable * fi.percentage) / 100;
+        totals.phosphorus += (ingredient.phosphorus * fi.percentage) / 100;
         totals.methionine += (ingredient.methionine * fi.percentage) / 100;
         totals.metCis += ((ingredient.metCis || 0) * fi.percentage) / 100;
         totals.lysine += (ingredient.lysine * fi.percentage) / 100;
@@ -219,6 +219,18 @@ export default function FormulacaoPage({
   const handleOptimize = () => {
     if (ingredients.length < 3) {
       alert('Adicione pelo menos 3 ingredientes para otimizar!');
+      return;
+    }
+
+    // Aviso ao usuário sobre a natureza da otimização
+    const confirmed = confirm(
+      '⚠️ ATENÇÃO: O otimizador atual usa uma heurística aproximada, não programação linear rigorosa.\n\n' +
+      'A formulação gerada é um ponto de partida e deve ser revisada por um zootecnista.\n' +
+      'Verifique se os valores de aminoácidos, cálcio e fósforo estão dentro dos alvos antes de usar.\n\n' +
+      'Deseja continuar com a otimização aproximada?'
+    );
+
+    if (!confirmed) {
       return;
     }
 
@@ -288,8 +300,20 @@ export default function FormulacaoPage({
       alert('Informe o nome da formulação.');
       return;
     }
-    if (formulationTotals.totalPercentage !== 100) {
-      alert('A soma dos ingredientes deve ser exatamente 100%.');
+    
+    // Validação de integridade dos ingredientes
+    const missingIngredients = formulationDraft.ingredients.filter(
+      fi => !ingredients.find(i => i.id === fi.ingredientId)
+    );
+    
+    if (missingIngredients.length > 0) {
+      alert('Erro: Alguns ingredientes da formulação não existem mais no banco de dados. Por favor, revise a formulação.');
+      return;
+    }
+    
+    // Validação com tolerância para ponto flutuante (±0.01%)
+    if (Math.abs(formulationTotals.totalPercentage - 100) > 0.01) {
+      alert(`A soma dos ingredientes deve ser exatamente 100%. Atual: ${formulationTotals.totalPercentage.toFixed(2)}%`);
       return;
     }
     const payload: FormulationRecord = {
@@ -297,6 +321,18 @@ export default function FormulacaoPage({
       phase: currentPhase,
       animalId: selectedLotId,
       id: editingFormulationId ?? crypto.randomUUID(),
+      nutritionalSnapshot: {
+        protein: formulationTotals.protein,
+        energy: formulationTotals.energy,
+        calcium: formulationTotals.calcium,
+        phosphorus: formulationTotals.phosphorus,
+        methionine: formulationTotals.methionine,
+        metCis: formulationTotals.metCis,
+        lysine: formulationTotals.lysine,
+        fiber: formulationTotals.fiber,
+        totalPercentage: formulationTotals.totalPercentage,
+        costPerKg: formulationTotals.costPerKg,
+      },
       createdAt: editingFormulationId 
         ? formulations.find(f => f.id === editingFormulationId)?.createdAt ?? new Date().toISOString() 
         : new Date().toISOString()
@@ -629,7 +665,7 @@ export default function FormulacaoPage({
               <button
                 type="button"
                 onClick={handleSaveFormulation}
-                disabled={formulationTotals.totalPercentage !== 100 || !formulationDraft.name.trim()}
+                disabled={Math.abs(formulationTotals.totalPercentage - 100) > 0.01 || !formulationDraft.name.trim()}
                 className="inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Plus className="w-4 h-4" />
@@ -658,8 +694,8 @@ export default function FormulacaoPage({
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-[#0f1c2b]">Resumo Nutricional</h3>
                 <div className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${
-                  formulationTotals.totalPercentage === 100 
-                    ? 'bg-green-100 text-green-700' 
+                  Math.abs(formulationTotals.totalPercentage - 100) <= 0.01
+                    ? 'bg-green-100 text-green-700'
                     : 'bg-amber-100 text-amber-700'
                 }`}>
                   {formulationTotals.totalPercentage.toFixed(1)}%
@@ -671,7 +707,7 @@ export default function FormulacaoPage({
                 { label: 'Proteína Bruta', value: formulationTotals.protein, unit: '%', target: targets.protein },
                 { label: 'Energia Metabolizável', value: formulationTotals.energy, unit: 'kcal/kg', target: targets.energy },
                 { label: 'Cálcio', value: formulationTotals.calcium, unit: '%', target: targets.calcium },
-                { label: 'Fósforo Disponível', value: formulationTotals.phosphorusAvailable, unit: '%', target: targets.phosphorus },
+                { label: 'Fósforo', value: formulationTotals.phosphorus, unit: '%', target: targets.phosphorus },
                 { label: 'Metionina', value: formulationTotals.methionine, unit: '%', target: targets.methionine },
                 { label: 'Metionina + Cistina', value: formulationTotals.metCis, unit: '%', target: targets.metCis },
                 { label: 'Lisina', value: formulationTotals.lysine, unit: '%', target: targets.lysine },
