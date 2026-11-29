@@ -82,6 +82,8 @@ const emptyValues: Omit<AnimalRecord, 'id' | 'createdAt'> = {
   totalPurchasePrice: 0,
   averageWeightKg: 0,
   birthDate: '',
+  arrivalDate: '',
+  creationSystem: 'caipira',
   status: 'ativo',
   notes: '',
 };
@@ -166,6 +168,19 @@ const staticFields: CadastroField<AnimalRecord>[] = [
     ],
   },
   { key: 'birthDate', label: 'Data de nascimento/lote', type: 'date', required: true },
+  { key: 'arrivalDate', label: 'Data de chegada à propriedade', type: 'date', required: false },
+  {
+    key: 'creationSystem',
+    label: 'Sistema de criação',
+    type: 'select',
+    required: false,
+    options: [
+      { label: 'Caipira', value: 'caipira' },
+      { label: 'Intensivo', value: 'intensivo' },
+      { label: 'Pastagem', value: 'pastagem' },
+      { label: 'Misto', value: 'misto' },
+    ],
+  },
   { key: 'quantity', label: 'Quantidade', type: 'number', required: true, min: 0 },
   {
     key: 'totalPurchasePrice',

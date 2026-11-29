@@ -22,6 +22,9 @@ import {
   IngredientRecord,
   FormulationRecord,
   FormulatedFeedStockRecord,
+  ManagementScheduleTemplate,
+  ScheduleTemplateItem,
+  ScheduledActivity,
 } from '@/types';
 
 const supabaseUrl = (import.meta as any).env.VITE_SUPABASE_URL || '';
@@ -107,6 +110,48 @@ export interface SupabaseGranjaRow {
   auto_backup_keep_count?: number;
 }
 
+interface SupabaseManagementScheduleTemplateRow {
+  id: string;
+  created_at?: string;
+  updated_at?: string;
+  name: string;
+  description?: string;
+  purpose?: string;
+}
+
+interface SupabaseScheduleTemplateItemRow {
+  id: string;
+  created_at?: string;
+  updated_at?: string;
+  template_id: string;
+  title: string;
+  description?: string;
+  category: ScheduleTemplateItem['category'];
+  phase: ScheduleTemplateItem['phase'];
+  age_days: number;
+  priority: ScheduleTemplateItem['priority'];
+  source?: string | null;
+}
+
+interface SupabaseScheduledActivityRow {
+  id: string;
+  created_at?: string;
+  updated_at?: string;
+  animal_id: string;
+  template_id?: string | null;
+  template_item_id?: string | null;
+  title: string;
+  description?: string;
+  category: ScheduledActivity['category'];
+  scheduled_date: string;
+  scheduled_age_days: number;
+  priority: ScheduledActivity['priority'];
+  status: ScheduledActivity['status'];
+  completed_at?: string | null;
+  notes?: string;
+  responsible_professional_id?: string | null;
+}
+
 interface SupabaseAnimalRow {
   id: string;
   created_at?: string;
@@ -123,6 +168,8 @@ interface SupabaseAnimalRow {
   total_purchase_price: number;
   average_weight_kg: number;
   birth_date: string;
+  arrival_date?: string | null;
+  creation_system?: string | null;
   status: string;
   notes: string;
 }
@@ -383,6 +430,54 @@ interface SupabaseFormulatedFeedStockRow {
   produced_at: string;
 }
 
+function mapScheduleTemplateRow(row: SupabaseManagementScheduleTemplateRow): ManagementScheduleTemplate {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description ?? '',
+    purpose: row.purpose ?? '',
+    createdAt: row.created_at ?? new Date().toISOString(),
+    updatedAt: row.updated_at ?? row.created_at ?? new Date().toISOString(),
+  };
+}
+
+function mapScheduleTemplateItemRow(row: SupabaseScheduleTemplateItemRow): ScheduleTemplateItem {
+  return {
+    id: row.id,
+    templateId: row.template_id,
+    title: row.title,
+    description: row.description ?? '',
+    category: row.category,
+    phase: row.phase,
+    ageDays: Number(row.age_days ?? 0),
+    priority: row.priority,
+    source: row.source ?? '',
+    createdAt: row.created_at ?? new Date().toISOString(),
+    updatedAt: row.updated_at ?? row.created_at ?? new Date().toISOString(),
+  };
+}
+
+function mapScheduledActivityRow(row: SupabaseScheduledActivityRow): ScheduledActivity {
+  return {
+    id: row.id,
+    animalId: row.animal_id,
+    templateId: row.template_id ?? undefined,
+    templateItemId: row.template_item_id ?? undefined,
+    title: row.title,
+    description: row.description ?? '',
+    category: row.category,
+    scheduledDate: row.scheduled_date,
+    scheduledAgeDays: Number(row.scheduled_age_days ?? 0),
+    priority: row.priority,
+    status: row.status,
+    completedAt: row.completed_at ?? undefined,
+    notes: row.notes ?? '',
+    responsibleProfessionalId: row.responsible_professional_id ?? undefined,
+    createdAt: row.created_at ?? new Date().toISOString(),
+    updatedAt: row.updated_at ?? row.created_at ?? new Date().toISOString(),
+  };
+}
+
 function mapAnimalRow(row: SupabaseAnimalRow): AnimalRecord {
   return {
     id: row.id,
@@ -397,6 +492,8 @@ function mapAnimalRow(row: SupabaseAnimalRow): AnimalRecord {
     totalPurchasePrice: Number(row.total_purchase_price ?? 0),
     averageWeightKg: Number(row.average_weight_kg ?? 0),
     birthDate: row.birth_date,
+    arrivalDate: row.arrival_date ?? '',
+    creationSystem: row.creation_system as AnimalRecord['creationSystem'],
     status: row.status,
     notes: row.notes,
     createdAt: row.created_at ?? new Date().toISOString(),
@@ -1600,6 +1697,8 @@ export async function upsertMyAnimal(record: AnimalRecord) {
     total_purchase_price: record.totalPurchasePrice,
     average_weight_kg: record.averageWeightKg,
     birth_date: record.birthDate,
+    arrival_date: record.arrivalDate || null,
+    creation_system: record.creationSystem || null,
     status: record.status,
     notes: record.notes,
   };
@@ -1613,6 +1712,145 @@ export async function deleteMyAnimal(id: string) {
   const sb = requireSupabase();
   const { userId, granjaId } = await getAuthenticatedUserAndGranja();
   const { error } = await sb.from('animais').delete().eq('id', id).eq('user_id', userId).eq('granja_id', granjaId);
+  if (error) throw error;
+}
+
+export async function listMyScheduleTemplates() {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja(false);
+  const { data, error } = await applyGranjaScope(
+    sb.from('management_schedule_templates').select('*').eq('user_id', userId),
+    granjaId,
+  ).order('updated_at', { ascending: false });
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return [];
+    throw error;
+  }
+  return (data || []).map((row) => mapScheduleTemplateRow(row as SupabaseManagementScheduleTemplateRow));
+}
+
+export async function upsertMyScheduleTemplate(record: ManagementScheduleTemplate) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const payload = {
+    id: record.id,
+    user_id: userId,
+    granja_id: granjaId,
+    name: record.name,
+    description: record.description,
+    purpose: record.purpose,
+  };
+  const { data, error } = await sb.from('management_schedule_templates').upsert(payload).select('*').single();
+  if (error) throw error;
+  return mapScheduleTemplateRow(data as SupabaseManagementScheduleTemplateRow);
+}
+
+export async function deleteMyScheduleTemplate(id: string) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const { error } = await sb
+    .from('management_schedule_templates')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', userId)
+    .eq('granja_id', granjaId);
+  if (error) throw error;
+}
+
+export async function listMyScheduleTemplateItems(templateId?: string) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja(false);
+  let query = sb.from('management_schedule_template_items').select('*').eq('user_id', userId);
+  if (templateId) query = query.eq('template_id', templateId);
+  const { data, error } = await applyGranjaScope(query, granjaId).order('age_days', { ascending: true });
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return [];
+    throw error;
+  }
+  return (data || []).map((row) => mapScheduleTemplateItemRow(row as SupabaseScheduleTemplateItemRow));
+}
+
+export async function upsertMyScheduleTemplateItem(record: ScheduleTemplateItem) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const payload = {
+    id: record.id,
+    user_id: userId,
+    granja_id: granjaId,
+    template_id: record.templateId,
+    title: record.title,
+    description: record.description,
+    category: record.category,
+    phase: record.phase,
+    age_days: record.ageDays,
+    priority: record.priority,
+    source: record.source || null,
+  };
+  const { data, error } = await sb.from('management_schedule_template_items').upsert(payload).select('*').single();
+  if (error) throw error;
+  return mapScheduleTemplateItemRow(data as SupabaseScheduleTemplateItemRow);
+}
+
+export async function deleteMyScheduleTemplateItem(id: string) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const { error } = await sb
+    .from('management_schedule_template_items')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', userId)
+    .eq('granja_id', granjaId);
+  if (error) throw error;
+}
+
+export async function listMyScheduledActivities(animalId?: string) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja(false);
+  let query = sb.from('scheduled_activities').select('*').eq('user_id', userId);
+  if (animalId) query = query.eq('animal_id', animalId);
+  const { data, error } = await applyGranjaScope(query, granjaId).order('scheduled_date', { ascending: true });
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return [];
+    throw error;
+  }
+  return (data || []).map((row) => mapScheduledActivityRow(row as SupabaseScheduledActivityRow));
+}
+
+export async function upsertMyScheduledActivity(record: ScheduledActivity) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const payload = {
+    id: record.id,
+    user_id: userId,
+    granja_id: granjaId,
+    animal_id: record.animalId,
+    template_id: record.templateId || null,
+    template_item_id: record.templateItemId || null,
+    title: record.title,
+    description: record.description,
+    category: record.category,
+    scheduled_date: record.scheduledDate,
+    scheduled_age_days: record.scheduledAgeDays,
+    priority: record.priority,
+    status: record.status,
+    completed_at: record.completedAt || null,
+    notes: record.notes,
+    responsible_professional_id: record.responsibleProfessionalId || null,
+  };
+  const { data, error } = await sb.from('scheduled_activities').upsert(payload).select('*').single();
+  if (error) throw error;
+  return mapScheduledActivityRow(data as SupabaseScheduledActivityRow);
+}
+
+export async function deleteMyScheduledActivity(id: string) {
+  const sb = requireSupabase();
+  const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const { error } = await sb
+    .from('scheduled_activities')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', userId)
+    .eq('granja_id', granjaId);
   if (error) throw error;
 }
 

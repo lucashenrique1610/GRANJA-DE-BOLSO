@@ -23,6 +23,9 @@ import {
   IngredientRecord,
   FormulationRecord,
   FormulatedFeedStockRecord,
+  ManagementScheduleTemplate,
+  ScheduleTemplateItem,
+  ScheduledActivity,
 } from '@/types';
 import Sidebar, { RouteId } from '@/components/Sidebar';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -112,6 +115,15 @@ import {
   upsertMyIngredient,
   upsertMyFormulacao,
   upsertMyFormulatedFeedStock,
+  listMyScheduleTemplates,
+  listMyScheduleTemplateItems,
+  listMyScheduledActivities,
+  upsertMyScheduleTemplate,
+  deleteMyScheduleTemplate,
+  upsertMyScheduleTemplateItem,
+  deleteMyScheduleTemplateItem,
+  upsertMyScheduledActivity,
+  deleteMyScheduledActivity,
 } from '@/lib/supabase';
 
 interface AppShellProps {
@@ -221,6 +233,9 @@ export default function AppShell({
   const [ingredientRecords, setIngredientRecords] = useState<IngredientRecord[]>([]);
   const [formulationRecords, setFormulationRecords] = useState<FormulationRecord[]>([]);
   const [formulatedFeedStockRecords, setFormulatedFeedStockRecords] = useState<FormulatedFeedStockRecord[]>([]);
+  const [scheduleTemplates, setScheduleTemplates] = useState<ManagementScheduleTemplate[]>([]);
+  const [scheduleTemplateItems, setScheduleTemplateItems] = useState<ScheduleTemplateItem[]>([]);
+  const [scheduledActivities, setScheduledActivities] = useState<ScheduledActivity[]>([]);
   const [isCadastrosLoading, setIsCadastrosLoading] = useState(true);
   const [isCadastrosSyncing, setIsCadastrosSyncing] = useState(false);
   const [cadastrosError, setCadastrosError] = useState<string | null>(null);
@@ -472,7 +487,7 @@ export default function AppShell({
     try {
       setIsCadastrosLoading(true);
       setCadastrosError(null);
-      const [animals, clients, suppliers, purchases, galpoes, professionals, health, stock, mortality, manejo, disponibilidade, vendas, ingredients, formulations, formulatedFeedStock] =
+      const [animals, clients, suppliers, purchases, galpoes, professionals, health, stock, mortality, manejo, disponibilidade, vendas, ingredients, formulations, formulatedFeedStock, scheduleTemplates, scheduleTemplateItems, scheduledActivities] =
         await Promise.all([
           listMyAnimals(),
           listMyClients(),
@@ -489,6 +504,9 @@ export default function AppShell({
           listMyIngredients(),
           listMyFormulacoes(),
           listMyFormulatedFeedStock(),
+          listMyScheduleTemplates(),
+          listMyScheduleTemplateItems(),
+          listMyScheduledActivities(),
         ]);
         
       setAnimalRecords(animals);
@@ -506,11 +524,15 @@ export default function AppShell({
       setIngredientRecords(ingredients);
       setFormulationRecords(formulations);
       setFormulatedFeedStockRecords(formulatedFeedStock);
+      setScheduleTemplates(scheduleTemplates);
+      setScheduleTemplateItems(scheduleTemplateItems);
+      setScheduledActivities(scheduledActivities);
 
       // Save to IndexedDB cache
       import('@/lib/offlineStore').then(({ saveToCache }) => {
         saveToCache('app_cadastros', {
-          animals, clients, suppliers, purchases, galpoes, professionals, health, stock, mortality, manejo, disponibilidade, vendas, ingredients, formulations, formulatedFeedStock
+          animals, clients, suppliers, purchases, galpoes, professionals, health, stock, mortality, manejo, disponibilidade, vendas, ingredients, formulations, formulatedFeedStock,
+          scheduleTemplates, scheduleTemplateItems, scheduledActivities
         });
       });
     } catch (error) {
@@ -534,6 +556,11 @@ export default function AppShell({
           setIngredientRecords(cached.ingredients || []);
           setFormulationRecords(cached.formulations || []);
           setFormulatedFeedStockRecords(cached.formulatedFeedStock || []);
+          setScheduleTemplates(cached.scheduleTemplates || []);
+          setScheduleTemplateItems(cached.scheduleTemplateItems || []);
+          setScheduledActivities(cached.scheduledActivities || []);
+          const cachedActivities = await loadFromCache('schedule_scheduledActivities');
+          if (Array.isArray(cachedActivities)) setScheduledActivities(cachedActivities);
           // Don't set error message to keep the app usable silently in offline mode
           // But maybe a small warning banner would be nice (can be added later)
         } else {
@@ -768,6 +795,105 @@ export default function AppShell({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Erro ao excluir animal.';
       setCadastrosError(message);
+    } finally {
+      setIsCadastrosSyncing(false);
+    }
+  }, []);
+
+  const upsertScheduledActivity = useCallback(async (payload: ScheduledActivity) => {
+    setIsCadastrosSyncing(true);
+    setCadastrosError(null);
+    try {
+      if (!navigator.onLine) {
+        const { enqueueOperation, saveToCache } = await import('@/lib/offlineStore');
+        await enqueueOperation('upsertScheduledActivity', payload);
+        setScheduledActivities((prev) => {
+          const index = prev.findIndex((item) => item.id === payload.id);
+          const next = index === -1
+            ? [payload, ...prev]
+            : prev.map((item) => item.id === payload.id ? payload : item);
+          void saveToCache('schedule_scheduledActivities', next);
+          return next;
+        });
+        return;
+      }
+      const saved = await upsertMyScheduledActivity(payload);
+      setScheduledActivities((prev) => {
+        const index = prev.findIndex((item) => item.id === saved.id);
+        if (index === -1) return [saved, ...prev];
+        return prev.map((item) => item.id === saved.id ? saved : item);
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Erro ao salvar atividade do cronograma.';
+      setCadastrosError(message);
+      throw error;
+    } finally {
+      setIsCadastrosSyncing(false);
+    }
+  }, []);
+
+  const removeScheduledActivity = useCallback(async (id: string) => {
+    setIsCadastrosSyncing(true);
+    setCadastrosError(null);
+    try {
+      if (!navigator.onLine) {
+        const { enqueueOperation, saveToCache } = await import('@/lib/offlineStore');
+        await enqueueOperation('deleteScheduledActivity', id);
+        setScheduledActivities((prev) => {
+          const next = prev.filter((item) => item.id !== id);
+          void saveToCache('schedule_scheduledActivities', next);
+          return next;
+        });
+        return;
+      }
+      await deleteMyScheduledActivity(id);
+      setScheduledActivities((prev) => prev.filter((item) => item.id !== id));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Erro ao cancelar atividade do cronograma.';
+      setCadastrosError(message);
+      throw error;
+    } finally {
+      setIsCadastrosSyncing(false);
+    }
+  }, []);
+
+  const upsertScheduleTemplate = useCallback(async (payload: ManagementScheduleTemplate) => {
+    setIsCadastrosSyncing(true);
+    try {
+      if (!navigator.onLine) {
+        const { enqueueOperation } = await import('@/lib/offlineStore');
+        await enqueueOperation('upsertScheduleTemplate', payload);
+        setScheduleTemplates((prev) => prev.map((item) => item.id === payload.id ? payload : item).concat(
+          prev.some((item) => item.id === payload.id) ? [] : [payload],
+        ));
+        return;
+      }
+      const saved = await upsertMyScheduleTemplate(payload);
+      setScheduleTemplates((prev) => prev.map((item) => item.id === saved.id ? saved : item).concat(
+        prev.some((item) => item.id === saved.id) ? [] : [saved],
+      ));
+    } catch (error) {
+      throw error;
+    } finally {
+      setIsCadastrosSyncing(false);
+    }
+  }, []);
+
+  const upsertScheduleTemplateItem = useCallback(async (payload: ScheduleTemplateItem) => {
+    setIsCadastrosSyncing(true);
+    try {
+      if (!navigator.onLine) {
+        const { enqueueOperation } = await import('@/lib/offlineStore');
+        await enqueueOperation('upsertScheduleTemplateItem', payload);
+        setScheduleTemplateItems((prev) => prev.map((item) => item.id === payload.id ? payload : item).concat(
+          prev.some((item) => item.id === payload.id) ? [] : [payload],
+        ));
+        return;
+      }
+      const saved = await upsertMyScheduleTemplateItem(payload);
+      setScheduleTemplateItems((prev) => prev.map((item) => item.id === saved.id ? saved : item).concat(
+        prev.some((item) => item.id === saved.id) ? [] : [saved],
+      ));
     } finally {
       setIsCadastrosSyncing(false);
     }
@@ -1758,6 +1884,13 @@ export default function AppShell({
             disponibilidadeVenda={disponibilidadeVenda}
             formulations={formulationRecords}
             formulatedFeedStock={formulatedFeedStockRecords}
+            scheduleTemplates={scheduleTemplates}
+            scheduleTemplateItems={scheduleTemplateItems}
+            scheduledActivities={scheduledActivities}
+            onSaveScheduledActivity={upsertScheduledActivity}
+            onDeleteScheduledActivity={removeScheduledActivity}
+            onSaveScheduleTemplate={upsertScheduleTemplate}
+            onSaveScheduleTemplateItem={upsertScheduleTemplateItem}
             farmState={appState.farm?.state}
             farmCity={appState.farm?.city}
             isPastureAccess={true}

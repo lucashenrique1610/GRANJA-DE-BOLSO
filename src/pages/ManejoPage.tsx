@@ -29,6 +29,9 @@ import {
   FormulatedFeedStockRecord,
   KnowledgeModule,
   UnifiedWeatherData,
+  ManagementScheduleTemplate,
+  ScheduleTemplateItem,
+  ScheduledActivity,
 } from '@/types';
 import { useToast } from '@/components/ui/ToastProvider';
 import { KNOWLEDGE_MODULES } from '@/data/knowledge';
@@ -57,6 +60,7 @@ import { RegistroManejoSection } from '@/components/manejo/RegistroManejoSection
 import { RecomendacoesSection } from '@/components/manejo/RecomendacoesSection';
 import { SaudeSection } from '@/components/manejo/SaudeSection';
 import { MortalidadeSection } from '@/components/manejo/MortalidadeSection';
+import { CronogramaSection } from '@/components/manejo/CronogramaSection';
 import {
   aggregateUnifiedHealthAlerts,
   buildCaipiraHealthRules,
@@ -79,7 +83,7 @@ import {
   HEALTH_PROCEDURE_LABELS,
 } from '@/components/manejo/ManejoSection.constants';
 
-export type ManejoSection = 'registro' | 'disponibilidade' | 'historico' | 'recomendacoes' | 'saude' | 'mortalidade';
+export type ManejoSection = 'registro' | 'disponibilidade' | 'historico' | 'recomendacoes' | 'saude' | 'mortalidade' | 'cronograma';
 
 export interface ManejoModuleProps {
   section?: ManejoSection;
@@ -95,6 +99,13 @@ export interface ManejoModuleProps {
   disponibilidadeVenda: DisponibilidadeVenda[];
   formulations: FormulationRecord[];
   formulatedFeedStock: FormulatedFeedStockRecord[];
+  scheduleTemplates?: ManagementScheduleTemplate[];
+  scheduleTemplateItems?: ScheduleTemplateItem[];
+  scheduledActivities?: ScheduledActivity[];
+  onSaveScheduledActivity?: (record: ScheduledActivity) => Promise<void> | void;
+  onDeleteScheduledActivity?: (id: string) => Promise<void> | void;
+  onSaveScheduleTemplate?: (record: ManagementScheduleTemplate) => Promise<void> | void;
+  onSaveScheduleTemplateItem?: (record: ScheduleTemplateItem) => Promise<void> | void;
   farmState?: string;
   farmCity?: string;
   isPastureAccess?: boolean;
@@ -176,6 +187,13 @@ export default function ManejoPage({
   onSaveDisponibilidadeVenda,
   onDeleteDisponibilidadeVenda,
   onSaveFormulatedFeed,
+  scheduleTemplates = [],
+  scheduleTemplateItems = [],
+  scheduledActivities = [],
+  onSaveScheduledActivity,
+  onDeleteScheduledActivity,
+  onSaveScheduleTemplate,
+  onSaveScheduleTemplateItem,
   isLoading = false,
   isSyncing = false,
   errorMessage,
@@ -969,6 +987,7 @@ export default function ManejoPage({
 
   const tabs: Array<{ id: ManejoSection; label: string }> = [
     { id: 'registro', label: 'Registro de Manejo' },
+    { id: 'cronograma', label: 'Cronograma' },
     { id: 'recomendacoes', label: 'Recomendações e Clima' },
     { id: 'saude', label: 'Saúde' },
     { id: 'mortalidade', label: 'Mortalidade' },
@@ -1138,6 +1157,21 @@ export default function ManejoPage({
           handleSaveManejo={handleSaveManejo}
           handleSaveDisponibilidade={handleSaveDisponibilidade}
           notifyValidation={notifyValidation}
+        />
+      )}
+
+      {activeSection === 'cronograma' && (
+        <CronogramaSection
+          animals={animals}
+          professionals={healthProfessionals}
+          templates={scheduleTemplates}
+          templateItems={scheduleTemplateItems}
+          activities={scheduledActivities}
+          isSyncing={isSyncing}
+          onSaveActivity={onSaveScheduledActivity}
+          onDeleteActivity={onDeleteScheduledActivity}
+          onSaveTemplate={onSaveScheduleTemplate}
+          onSaveTemplateItem={onSaveScheduleTemplateItem}
         />
       )}
 

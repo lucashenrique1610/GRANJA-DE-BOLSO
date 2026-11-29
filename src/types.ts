@@ -133,9 +133,79 @@ export interface AnimalRecord {
   totalPurchasePrice: number;
   averageWeightKg: number;
   birthDate: string;
+  arrivalDate?: string;
+  creationSystem?: 'caipira' | 'intensivo' | 'pastagem' | 'misto';
   status: string;
   notes: string;
   createdAt: string;
+}
+
+export type SchedulePhase =
+  | 'recepcao'
+  | 'inicial'
+  | 'crescimento'
+  | 'recria'
+  | 'pre_postura'
+  | 'postura';
+
+export type ScheduleCategory =
+  | 'alimentacao'
+  | 'agua'
+  | 'vacinacao'
+  | 'sanidade'
+  | 'pesagem'
+  | 'biosseguridade'
+  | 'limpeza'
+  | 'ambiancia'
+  | 'instalacoes'
+  | 'manejo_geral'
+  | 'pre_postura'
+  | 'postura'
+  | 'personalizada';
+
+export type SchedulePriority = 'baixa' | 'media' | 'alta' | 'urgente';
+export type ScheduledActivityStatus = 'pendente' | 'realizada' | 'atrasada' | 'cancelada';
+
+export interface ManagementScheduleTemplate {
+  id: string;
+  name: string;
+  description: string;
+  purpose: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleTemplateItem {
+  id: string;
+  templateId: string;
+  title: string;
+  description: string;
+  category: ScheduleCategory;
+  phase: SchedulePhase;
+  ageDays: number;
+  priority: SchedulePriority;
+  source?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledActivity {
+  id: string;
+  animalId: string;
+  templateId?: string;
+  templateItemId?: string;
+  title: string;
+  description: string;
+  category: ScheduleCategory;
+  scheduledDate: string;
+  scheduledAgeDays: number;
+  priority: SchedulePriority;
+  status: ScheduledActivityStatus;
+  completedAt?: string;
+  notes: string;
+  responsibleProfessionalId?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ClientRecord {

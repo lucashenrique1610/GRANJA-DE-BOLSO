@@ -72,6 +72,13 @@ async function executeOperation(op: SyncOperation) {
     case 'upsertFormulatedFeedStock': return db.upsertMyFormulatedFeedStock(payload);
     case 'deleteFormulatedFeedStock': return db.deleteMyFormulatedFeedStock(payload);
     
+    case 'upsertScheduleTemplate': return db.upsertMyScheduleTemplate(payload);
+    case 'deleteScheduleTemplate': return db.deleteMyScheduleTemplate(payload);
+    case 'upsertScheduleTemplateItem': return db.upsertMyScheduleTemplateItem(payload);
+    case 'deleteScheduleTemplateItem': return db.deleteMyScheduleTemplateItem(payload);
+    case 'upsertScheduledActivity': return db.upsertMyScheduledActivity(payload);
+    case 'deleteScheduledActivity': return db.deleteMyScheduledActivity(payload);
+    
     default:
       console.warn(`[Sync] Ação desconhecida ignorada: ${action}`);
   }
