@@ -25,6 +25,7 @@ alter table public.user_subscriptions enable row level security;
 
 grant select on public.user_subscriptions to authenticated;
 
+drop policy if exists "user_subscriptions_select_own" on public.user_subscriptions;
 create policy "user_subscriptions_select_own"
 on public.user_subscriptions
 for select

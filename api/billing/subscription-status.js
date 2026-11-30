@@ -26,7 +26,13 @@ export default withObservability(
           authResult.user.id,
         );
       } catch (error) {
-        ctx.warn('billing.subscription_read_failed', { error: error?.message ?? String(error) });
+        ctx.error('billing.subscription_read_failed', error);
+        res.status(503).json({
+          error:
+            'Não foi possível consultar os dados da assinatura. Verifique se as migrations de cobrança foram aplicadas no Supabase.',
+          requestId: ctx.requestId,
+        });
+        return;
       }
 
       const stripe = getStripeClient();

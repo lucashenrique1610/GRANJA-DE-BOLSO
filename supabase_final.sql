@@ -1,34 +1,15 @@
 -- Script SQL para configuração completa do banco de dados no Supabase
--- Este script é idempotente (pode ser executado várias vezes sem problemas)
+-- Este script preserva os dados existentes e pode ser executado novamente.
 --
 -- Após executar este arquivo, rode também supabase_migrate.sql para colunas
 -- adicionais usadas pelo app (phone, formulation_id, ingredientes extras, etc.).
+-- Para habilitar cobrança e trials, rode primeiro billing_subscriptions.sql
+-- e depois billing_trial_access.sql. A segunda migration libera como legado
+-- usuários existentes sem linha de assinatura; revise essa regra antes de executá-la.
 -- NÃO use supabase_v2.sql — schema antigo incompatível com o frontend.
 
 -- =====================================================
--- PASSO 1: DROP TABELAS EM ORDEM REVERSA DE DEPENDÊNCIA
--- =====================================================
-DROP TABLE IF EXISTS public.backups CASCADE;
-DROP TABLE IF EXISTS public.estoque_racao_formulada CASCADE;
-DROP TABLE IF EXISTS public.formulacoes CASCADE;
-DROP TABLE IF EXISTS public.ingredientes CASCADE;
-DROP TABLE IF EXISTS public.vendas CASCADE;
-DROP TABLE IF EXISTS public.disponibilidade_venda CASCADE;
-DROP TABLE IF EXISTS public.manejo_registros CASCADE;
-DROP TABLE IF EXISTS public.mortalidade_registros CASCADE;
-DROP TABLE IF EXISTS public.saude_registros CASCADE;
-DROP TABLE IF EXISTS public.estoque_veterinario CASCADE;
-DROP TABLE IF EXISTS public.compras CASCADE;
-DROP TABLE IF EXISTS public.profissionais_saude CASCADE;
-DROP TABLE IF EXISTS public.galpoes CASCADE;
-DROP TABLE IF EXISTS public.clientes CASCADE;
-DROP TABLE IF EXISTS public.animais CASCADE;
-DROP TABLE IF EXISTS public.fornecedores CASCADE;
-DROP TABLE IF EXISTS public.granjas CASCADE;
-DROP TABLE IF EXISTS public.users CASCADE;
-
--- =====================================================
--- PASSO 2: CRIAR TABELAS NA ORDEM CORRETA DE DEPENDÊNCIA
+-- PASSO 1: CRIAR TABELAS NA ORDEM CORRETA DE DEPENDÊNCIA
 -- =====================================================
 
 -- 1. Tabela public.users (perfil de usuário)
@@ -334,8 +315,45 @@ CREATE TABLE IF NOT EXISTS public.backups (
   snapshot JSONB NOT NULL
 );
 
+-- 19. Tabela public.user_subscriptions (acesso e cobrança)
+CREATE TABLE IF NOT EXISTS public.user_subscriptions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+  stripe_customer_id TEXT UNIQUE,
+  stripe_subscription_id TEXT UNIQUE,
+  stripe_price_id TEXT,
+  plan_code TEXT NOT NULL DEFAULT 'free',
+  plan_name TEXT NOT NULL DEFAULT 'Sem assinatura ativa',
+  status TEXT NOT NULL DEFAULT 'inactive',
+  billing_interval TEXT,
+  billing_interval_count INTEGER,
+  currency TEXT NOT NULL DEFAULT 'brl',
+  amount_cents INTEGER,
+  cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
+  current_period_start TIMESTAMPTZ,
+  current_period_end TIMESTAMPTZ,
+  canceled_at TIMESTAMPTZ,
+  trial_started_at TIMESTAMPTZ,
+  trial_ends_at TIMESTAMPTZ,
+  trial_consumed_at TIMESTAMPTZ,
+  trial_origin TEXT NOT NULL DEFAULT 'app',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.user_subscriptions
+  ADD COLUMN IF NOT EXISTS trial_started_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS trial_ends_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS trial_consumed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS trial_origin TEXT NOT NULL DEFAULT 'app';
+
+CREATE INDEX IF NOT EXISTS idx_user_subscriptions_trial_ends_at
+  ON public.user_subscriptions (trial_ends_at)
+  WHERE trial_ends_at IS NOT NULL;
+
 -- =====================================================
--- PASSO 3: HABILITAR RLS (Row Level Security)
+-- PASSO 2: HABILITAR RLS (Row Level Security)
 -- =====================================================
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.granjas ENABLE ROW LEVEL SECURITY;
@@ -355,9 +373,10 @@ ALTER TABLE public.ingredientes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.formulacoes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.estoque_racao_formulada ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.backups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_subscriptions ENABLE ROW LEVEL SECURITY;
 
 -- =====================================================
--- PASSO 4: CRIAR POLÍTICAS RLS
+-- PASSO 3: CRIAR POLÍTICAS RLS
 -- =====================================================
 
 -- Políticas para public.users
@@ -432,8 +451,16 @@ CREATE POLICY "Usuários podem acessar seu próprio estoque de ração formulada
 DROP POLICY IF EXISTS "Usuários podem acessar seus próprios backups" ON public.backups;
 CREATE POLICY "Usuários podem acessar seus próprios backups" ON public.backups FOR ALL USING (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS user_subscriptions_select_own ON public.user_subscriptions;
+CREATE POLICY user_subscriptions_select_own
+  ON public.user_subscriptions
+  FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+GRANT SELECT ON public.user_subscriptions TO authenticated;
+
 -- =====================================================
--- PASSO 5: TRIGGER PARA SINCRONIZAR auth.users COM public.users
+-- PASSO 4: TRIGGER PARA SINCRONIZAR auth.users COM public.users
 -- =====================================================
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 DROP FUNCTION IF EXISTS public.handle_new_user();
@@ -455,8 +482,16 @@ CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
+INSERT INTO public.users (id, full_name, email)
+SELECT
+  auth_users.id,
+  COALESCE(auth_users.raw_user_meta_data->>'full_name', ''),
+  COALESCE(auth_users.email, '')
+FROM auth.users AS auth_users
+ON CONFLICT (id) DO NOTHING;
+
 -- =====================================================
--- PASSO 6: CRIAR FUNÇÕES RPC
+-- PASSO 5: CRIAR FUNÇÕES RPC
 -- =====================================================
 
 -- FUNÇÃO 1: Criar Granja
@@ -694,6 +729,8 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 GRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO anon, authenticated;
+REVOKE ALL ON public.user_subscriptions FROM anon, authenticated;
+GRANT SELECT ON public.user_subscriptions TO authenticated;
 
 -- =====================================================
 -- FIM DO SCRIPT!
