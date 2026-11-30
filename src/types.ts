@@ -246,6 +246,20 @@ export type PurchaseCategory =
 
 export type PurchasePaymentStatus = 'pendente' | 'pago' | 'parcial';
 
+export interface CommercialFeedNutritionalTable {
+  proteinMin?: number;
+  energyKcalKg?: number;
+  calciumMin?: number;
+  calciumMax?: number;
+  phosphorusAvailable?: number;
+  methionine?: number;
+  metCis?: number;
+  lysine?: number;
+  fiberMax?: number;
+  etherExtractMin?: number;
+  moistureMax?: number;
+}
+
 export interface PurchaseRecord {
   id: string;
   supplierId: string;
@@ -265,6 +279,10 @@ export interface PurchaseRecord {
   expirationDate: string;
   serviceType: string;
   operationalArea: string;
+  feedBagWeightKg?: number;
+  feedQuantityKg?: number;
+  feedRemainingKg?: number;
+  feedNutritionalTable?: CommercialFeedNutritionalTable;
   createdAt: string;
 }
 
@@ -404,6 +422,7 @@ export interface ManejoRecord {
   ovosDanificados: number;
   racaoKg: number;
   formulationId?: string;
+  purchasedFeedPurchaseId?: string;
   portaAberta: boolean;
   pesoMedioOvos: number;
   tamanhoOvos: string;
@@ -577,7 +596,7 @@ export interface InvestmentProject {
 }
 
 export interface BackupSnapshot {
-  version: 2;
+  version: 1 | 2;
   exportedAt: string;
   personal: Omit<UserPersonalData, 'password'>;
   farmProfile: FarmProfileData;
@@ -586,6 +605,7 @@ export interface BackupSnapshot {
   animals: AnimalRecord[];
   clients: ClientRecord[];
   suppliers: SupplierRecord[];
+  purchases: PurchaseRecord[];
   galpoes: GalpaoRecord[];
   healthProfessionals: HealthProfessionalRecord[];
   healthRecords: HealthRecord[];

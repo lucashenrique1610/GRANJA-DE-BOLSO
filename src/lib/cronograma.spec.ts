@@ -6,6 +6,7 @@ import {
   getScheduleAgeInDays,
   getAgeInWeeksAndDays,
   getSchedulePhase,
+  getScheduleDashboardSummary,
   getScheduledActivityStatus,
   parseCalendarDate,
   todayCalendarDate,
@@ -92,6 +93,24 @@ describe('cronograma - atividades', () => {
   it('mantém cancelada ou realizada independente da data', () => {
     expect(getScheduledActivityStatus(activity({ status: 'cancelada', scheduledDate: '2026-01-01' }), '2026-01-10')).toBe('cancelada');
     expect(getScheduledActivityStatus(activity({ status: 'realizada', completedAt: '2026-01-10T12:00:00Z', scheduledDate: '2026-01-09' }), '2026-01-10')).toBe('realizada');
+  });
+
+  it('resume as atividades abertas do painel, priorizando as datas mais próximas', () => {
+    const summary = getScheduleDashboardSummary([
+      activity({ id: 'future', scheduledDate: '2026-01-12' }),
+      activity({ id: 'cancelled', scheduledDate: '2026-01-08', status: 'cancelada' }),
+      activity({ id: 'today', scheduledDate: '2026-01-10' }),
+      activity({ id: 'overdue', scheduledDate: '2026-01-08' }),
+      activity({ id: 'completed', scheduledDate: '2026-01-07', status: 'realizada' }),
+    ], '2026-01-10');
+
+    expect(summary.pendingCount).toBe(2);
+    expect(summary.overdueCount).toBe(1);
+    expect(summary.activities.map(({ activity: item }) => item.id)).toEqual([
+      'overdue',
+      'today',
+      'future',
+    ]);
   });
 
   it('aplica modelo ajustando datas pela data de nascimento', () => {

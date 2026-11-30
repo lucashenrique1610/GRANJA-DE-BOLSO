@@ -22,8 +22,11 @@ import {
   FormulationRecord, 
   FormulatedFeedStockRecord, 
   NutritionalPhase, 
-  FormulationIngredient 
+  FormulationIngredient,
+  PurchaseRecord,
+  CommercialFeedNutritionalTable,
 } from '@/types';
+import { calculateFormulationTotals } from '@/lib/formulation';
 import {
   NUTRITIONAL_TARGETS,
   getBirdAgeInDays,
@@ -36,11 +39,13 @@ interface FormulacaoPageProps {
   ingredients: IngredientRecord[];
   formulations: FormulationRecord[];
   formulatedFeedStock: FormulatedFeedStockRecord[];
+  purchases: PurchaseRecord[];
   onSaveIngredient: (ingredient: IngredientRecord) => Promise<void> | void;
   onDeleteIngredient: (id: string) => Promise<void> | void;
   onSaveFormulation: (formulation: FormulationRecord) => Promise<void> | void;
   onDeleteFormulation: (id: string) => Promise<void> | void;
   onSaveFormulatedFeed: (feed: FormulatedFeedStockRecord) => Promise<void> | void;
+  onNavigateToPurchases: () => void;
 }
 
 const PHASE_LABELS: Record<NutritionalPhase, string> = {
@@ -55,6 +60,24 @@ const currencyFormatter = new Intl.NumberFormat('pt-BR', {
   style: 'currency',
   currency: 'BRL'
 });
+
+const COMMERCIAL_FEED_TABLE_FIELDS: Array<{
+  key: keyof CommercialFeedNutritionalTable;
+  label: string;
+  unit: string;
+}> = [
+  { key: 'proteinMin', label: 'Proteína mínima', unit: '%' },
+  { key: 'energyKcalKg', label: 'Energia', unit: 'kcal/kg' },
+  { key: 'calciumMin', label: 'Cálcio mínimo', unit: '%' },
+  { key: 'calciumMax', label: 'Cálcio máximo', unit: '%' },
+  { key: 'phosphorusAvailable', label: 'Fósforo disponível', unit: '%' },
+  { key: 'methionine', label: 'Metionina', unit: '%' },
+  { key: 'metCis', label: 'Metionina + cistina', unit: '%' },
+  { key: 'lysine', label: 'Lisina', unit: '%' },
+  { key: 'fiberMax', label: 'Fibra máxima', unit: '%' },
+  { key: 'etherExtractMin', label: 'Extrato etéreo mínimo', unit: '%' },
+  { key: 'moistureMax', label: 'Umidade máxima', unit: '%' },
+];
 
 const emptyIngredient = (): Omit<IngredientRecord, 'id' | 'createdAt'> => ({
   name: '',
@@ -116,13 +139,15 @@ export default function FormulacaoPage({
   ingredients,
   formulations,
   formulatedFeedStock,
+  purchases,
   onSaveIngredient,
   onDeleteIngredient,
   onSaveFormulation,
   onDeleteFormulation,
-  onSaveFormulatedFeed
+  onSaveFormulatedFeed,
+  onNavigateToPurchases,
 }: FormulacaoPageProps) {
-  const [activeTab, setActiveTab] = useState<'criar' | 'ingredientes' | 'formulacoes' | 'estoque'>('criar');
+  const [activeTab, setActiveTab] = useState<'criar' | 'comprada' | 'ingredientes' | 'formulacoes' | 'estoque'>('criar');
 
   // Tab 1: Criar Formulacao state
   const [selectedLotId, setSelectedLotId] = useState<string>('');
@@ -131,6 +156,7 @@ export default function FormulacaoPage({
   const [batchQuantityKg, setBatchQuantityKg] = useState<number>(0);
   const [weatherFactor, setWeatherFactor] = useState<'normal' | 'frio' | 'quente'>('normal');
   const [foragingFactor, setForagingFactor] = useState<number>(0);
+  const [isSavingFormulation, setIsSavingFormulation] = useState(false);
 
   // Tab 2: Ingredientes state
   const [searchIngredients, setSearchIngredients] = useState('');
@@ -155,42 +181,10 @@ export default function FormulacaoPage({
 
   const targets = NUTRITIONAL_TARGETS[currentPhase];
 
-  const formulationTotals = useMemo(() => {
-    const totals = {
-      protein: 0,
-      energy: 0,
-      calcium: 0,
-      phosphorus: 0,
-      methionine: 0,
-      metCis: 0,
-      lysine: 0,
-      threonine: 0,
-      tryptophan: 0,
-      fiber: 0,
-      costPerKg: 0,
-      totalPercentage: 0
-    };
-
-    formulationDraft.ingredients.forEach((fi) => {
-      const ingredient = ingredients.find(i => i.id === fi.ingredientId);
-      if (ingredient) {
-        totals.protein += (ingredient.protein * fi.percentage) / 100;
-        totals.energy += (ingredient.energy * fi.percentage) / 100;
-        totals.calcium += (ingredient.calcium * fi.percentage) / 100;
-        totals.phosphorus += (ingredient.phosphorus * fi.percentage) / 100;
-        totals.methionine += (ingredient.methionine * fi.percentage) / 100;
-        totals.metCis += ((ingredient.metCis || 0) * fi.percentage) / 100;
-        totals.lysine += (ingredient.lysine * fi.percentage) / 100;
-        totals.threonine += (ingredient.threonine * fi.percentage) / 100;
-        totals.tryptophan += (ingredient.tryptophan * fi.percentage) / 100;
-        totals.fiber += (ingredient.fiber * fi.percentage) / 100;
-        totals.costPerKg += (ingredient.price * fi.percentage) / 100;
-        totals.totalPercentage += fi.percentage;
-      }
-    });
-
-    return totals;
-  }, [formulationDraft.ingredients, ingredients]);
+  const formulationTotals = useMemo(
+    () => calculateFormulationTotals(ingredients, formulationDraft.ingredients),
+    [formulationDraft.ingredients, ingredients],
+  );
 
   const durationEstimate = useMemo(() => {
     if (!selectedLot || batchQuantityKg <= 0) return null;
@@ -295,27 +289,47 @@ export default function FormulacaoPage({
     setFormulationDraft(prev => ({ ...prev, ingredients: newIngredients }));
   };
 
-  const handleSaveFormulation = () => {
+  const handleSaveFormulation = async () => {
+    if (isSavingFormulation) return;
     if (!formulationDraft.name.trim()) {
       alert('Informe o nome da formulação.');
       return;
     }
-    
-    // Validação de integridade dos ingredientes
     const missingIngredients = formulationDraft.ingredients.filter(
       fi => !ingredients.find(i => i.id === fi.ingredientId)
     );
-    
     if (missingIngredients.length > 0) {
       alert('Erro: Alguns ingredientes da formulação não existem mais no banco de dados. Por favor, revise a formulação.');
       return;
     }
-    
-    // Validação com tolerância para ponto flutuante (±0.01%)
     if (Math.abs(formulationTotals.totalPercentage - 100) > 0.01) {
       alert(`A soma dos ingredientes deve ser exatamente 100%. Atual: ${formulationTotals.totalPercentage.toFixed(2)}%`);
       return;
     }
+    if (!Number.isFinite(batchQuantityKg) || batchQuantityKg < 0) {
+      alert('Informe uma quantidade de produção válida.');
+      return;
+    }
+
+    const productionPlan = batchQuantityKg > 0
+      ? formulationDraft.ingredients.map((formulaIngredient) => {
+          const ingredient = ingredients.find((item) => item.id === formulaIngredient.ingredientId)!;
+          return {
+            ingredient,
+            quantityKg: (batchQuantityKg * formulaIngredient.percentage) / 100,
+          };
+        })
+      : [];
+    const insufficientIngredient = productionPlan.find(({ ingredient, quantityKg }) => quantityKg > ingredient.stock + 0.0001);
+    if (insufficientIngredient) {
+      alert(
+        `Estoque insuficiente de ${insufficientIngredient.ingredient.name}. ` +
+        `Disponível: ${insufficientIngredient.ingredient.stock.toFixed(2)} kg; ` +
+        `necessário: ${insufficientIngredient.quantityKg.toFixed(2)} kg.`,
+      );
+      return;
+    }
+
     const payload: FormulationRecord = {
       ...formulationDraft,
       phase: currentPhase,
@@ -337,32 +351,70 @@ export default function FormulacaoPage({
         ? formulations.find(f => f.id === editingFormulationId)?.createdAt ?? new Date().toISOString() 
         : new Date().toISOString()
     };
-    
-    onSaveFormulation(payload);
-    
-    if (batchQuantityKg > 0) {
-      // Also add to formulated feed stock
-      const feedStock: FormulatedFeedStockRecord = {
-        id: crypto.randomUUID(),
-        formulationId: payload.id,
-        quantityKg: batchQuantityKg,
-        producedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString()
-      };
-      onSaveFormulatedFeed(feedStock);
+    const ingredientSnapshots: IngredientRecord[] = [];
+    let formulationSaved = false;
+
+    try {
+      setIsSavingFormulation(true);
+      await onSaveFormulation(payload);
+      formulationSaved = true;
+
+      for (const { ingredient, quantityKg } of productionPlan) {
+        ingredientSnapshots.push(ingredient);
+        await onSaveIngredient({
+          ...ingredient,
+          stock: Number((ingredient.stock - quantityKg).toFixed(3)),
+          lastUpdated: new Date().toISOString(),
+        });
+      }
+
+      if (batchQuantityKg > 0) {
+        const now = new Date().toISOString();
+        const feedStock: FormulatedFeedStockRecord = {
+          id: crypto.randomUUID(),
+          formulationId: payload.id,
+          quantityKg: batchQuantityKg,
+          producedAt: now,
+          createdAt: now,
+        };
+        await onSaveFormulatedFeed(feedStock);
+      }
+
+      setFormulationDraft(emptyFormulation(currentPhase));
+      setEditingFormulationId(null);
+      setBatchQuantityKg(0);
+      setSelectedLotId('');
+    } catch (error) {
+      const rollbackFailures: string[] = [];
+      for (const ingredient of ingredientSnapshots.reverse()) {
+        try {
+          await onSaveIngredient(ingredient);
+        } catch (rollbackError) {
+          rollbackFailures.push(rollbackError instanceof Error ? rollbackError.message : String(rollbackError));
+        }
+      }
+
+      if (formulationSaved) {
+        const { id, createdAt, ...draft } = payload;
+        setFormulationDraft(draft);
+        setEditingFormulationId(id);
+      }
+
+      const message = error instanceof Error ? error.message : String(error);
+      alert(
+        `Não foi possível concluir o salvamento${batchQuantityKg > 0 ? ' da produção' : ''}: ${message}` +
+        (rollbackFailures.length > 0 ? `\nTambém houve falha ao restaurar estoque: ${rollbackFailures.join('; ')}` : ''),
+      );
+    } finally {
+      setIsSavingFormulation(false);
     }
-    
-    setFormulationDraft(emptyFormulation(currentPhase));
-    setEditingFormulationId(null);
-    setBatchQuantityKg(0);
   };
 
   const handleEditFormulation = (formulation: FormulationRecord) => {
     setFormulationDraft(formulation);
     setEditingFormulationId(formulation.id);
-    if (formulation.animalId) {
-      setSelectedLotId(formulation.animalId);
-    }
+    setSelectedLotId(formulation.animalId ?? '');
+    setBatchQuantityKg(0);
     setActiveTab('criar');
   };
 
@@ -443,7 +495,8 @@ export default function FormulacaoPage({
       {/* Tabs */}
       <div className="flex flex-wrap gap-2 mb-2">
         {[
-          { id: 'criar', label: 'Criar Formulação', icon: Calculator },
+          { id: 'criar', label: 'Produzir própria', icon: Calculator },
+          { id: 'comprada', label: 'Ração comprada', icon: Package },
           { id: 'ingredientes', label: 'Ingredientes', icon: Wheat },
           { id: 'formulacoes', label: 'Formulações Salvas', icon: FileText },
           { id: 'estoque', label: 'Estoque', icon: Package }
@@ -759,6 +812,103 @@ export default function FormulacaoPage({
                     </div>
                   </div>
                 </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'comprada' && (
+        <section className="app-section-card">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-extrabold text-[#0f1c2b]">Rações compradas</h2>
+              <p className="mt-1 text-sm text-gray-500">
+                Compras registradas, tabela do rótulo e saldo disponível para o manejo.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onNavigateToPurchases}
+              className="inline-flex items-center gap-2 rounded-full bg-brand-primary px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-brand-hover"
+            >
+              <Plus className="h-4 w-4" />
+              Cadastrar ração comprada
+            </button>
+          </div>
+
+          <div className="mt-6 grid gap-4 lg:grid-cols-2">
+            {purchases
+              .filter((purchase) => purchase.category === 'racao')
+              .slice()
+              .sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate))
+              .map((purchase) => {
+                const tableValues = COMMERCIAL_FEED_TABLE_FIELDS.filter(
+                  ({ key }) => purchase.feedNutritionalTable?.[key] !== undefined,
+                );
+                const costPerKg = purchase.feedQuantityKg && purchase.feedQuantityKg > 0
+                  ? purchase.totalPrice / purchase.feedQuantityKg
+                  : null;
+
+                return (
+                  <article key={purchase.id} className="rounded-2xl border border-gray-200 bg-white p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="font-extrabold text-[#0f1c2b]">{purchase.itemName}</h3>
+                        <p className="mt-1 text-sm text-gray-500">
+                          {purchase.feedClassification || 'Fase não informada'} · Compra em {purchase.purchaseDate}
+                        </p>
+                      </div>
+                      <div className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-bold text-emerald-800">
+                        {purchase.feedRemainingKg !== undefined || purchase.feedQuantityKg !== undefined
+                          ? `${(purchase.feedRemainingKg ?? purchase.feedQuantityKg ?? 0).toFixed(2)} kg disponíveis`
+                          : 'Estoque em kg não cadastrado'}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2 text-xs text-gray-600">
+                      {purchase.feedQuantityKg !== undefined && (
+                        <span className="rounded-full bg-slate-100 px-3 py-1">
+                          Compra: {purchase.feedQuantityKg.toFixed(2)} kg
+                        </span>
+                      )}
+                      {costPerKg !== null && (
+                        <span className="rounded-full bg-slate-100 px-3 py-1">
+                          {currencyFormatter.format(costPerKg)}/kg
+                        </span>
+                      )}
+                      {purchase.expirationDate && (
+                        <span className="rounded-full bg-slate-100 px-3 py-1">
+                          Validade: {purchase.expirationDate}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-4 border-t border-gray-100 pt-3">
+                      <h4 className="text-xs font-bold uppercase tracking-wide text-gray-500">Tabela nutricional</h4>
+                      {tableValues.length > 0 ? (
+                        <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+                          {tableValues.map(({ key, label, unit }) => (
+                            <div key={key}>
+                              <dt className="text-xs text-gray-500">{label}</dt>
+                              <dd className="text-sm font-bold text-[#0f1c2b]">
+                                {purchase.feedNutritionalTable?.[key]} {unit}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ) : (
+                        <p className="mt-2 text-sm text-gray-500">Tabela não informada nesta compra.</p>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+
+            {purchases.every((purchase) => purchase.category !== 'racao') && (
+              <div className="rounded-2xl border border-dashed border-gray-300 p-6 text-center lg:col-span-2">
+                <p className="text-sm text-gray-600">Nenhuma ração comprada cadastrada.</p>
+                <p className="mt-1 text-xs text-gray-500">Cadastre a compra para informar os dados do rótulo e controlar o saldo em kg.</p>
               </div>
             )}
           </div>

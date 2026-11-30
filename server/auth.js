@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import WebSocket from 'ws';
 import { instrumentSupabaseClient } from './observability.js';
 
 const APP_ROLE_ORDER = {
@@ -9,6 +10,14 @@ const APP_ROLE_ORDER = {
 
 function jsonResult(status, payload) {
   return { status, payload };
+}
+
+function isMissingColumnError(error) {
+  return (
+    error?.code === '42703' ||
+    error?.code === 'PGRST204' ||
+    /could not find.*column|column .* does not exist/i.test(error?.message || '')
+  );
 }
 
 function extractBearerToken(headers = {}) {
@@ -48,6 +57,9 @@ function createRequestSupabaseClient(token, config = getSupabaseServerConfig()) 
           Authorization: `Bearer ${token}`,
         },
       },
+      realtime: {
+        transport: WebSocket,
+      },
     }),
   );
 }
@@ -74,13 +86,40 @@ export async function authenticateRequest(headers) {
     });
   }
 
-  const { data: profile, error: profileError } = await requestClient
+  const { data: profileData, error: profileError } = await requestClient
     .from('users')
     .select('id, email, app_role, is_divulgador, divulgador_enabled_at')
     .eq('id', authData.user.id)
     .maybeSingle();
 
-  if (profileError) {
+  let profile = profileData;
+  if (profileError && isMissingColumnError(profileError)) {
+    const [baseProfile, roleProfile, promoterProfile] = await Promise.all([
+      requestClient.from('users').select('id').eq('id', authData.user.id).maybeSingle(),
+      requestClient.from('users').select('app_role').eq('id', authData.user.id).maybeSingle(),
+      requestClient
+        .from('users')
+        .select('is_divulgador, divulgador_enabled_at')
+        .eq('id', authData.user.id)
+        .maybeSingle(),
+    ]);
+
+    const fallbackErrors = [baseProfile.error, roleProfile.error, promoterProfile.error]
+      .filter((error) => error && !isMissingColumnError(error));
+    if (fallbackErrors.length > 0) {
+      return jsonResult(500, {
+        error: 'Não foi possível carregar o perfil do usuário autenticado.',
+      });
+    }
+
+    profile = baseProfile.data
+      ? {
+          ...baseProfile.data,
+          ...(roleProfile.data || {}),
+          ...(promoterProfile.data || {}),
+        }
+      : null;
+  } else if (profileError) {
     return jsonResult(500, {
       error: 'Não foi possível carregar o perfil do usuário autenticado.',
     });

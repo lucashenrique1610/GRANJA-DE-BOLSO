@@ -163,6 +163,10 @@ CREATE TABLE IF NOT EXISTS public.compras (
   payment_status TEXT NOT NULL,
   notes TEXT NOT NULL DEFAULT '',
   feed_classification TEXT,
+  feed_bag_weight_kg NUMERIC,
+  feed_quantity_kg NUMERIC,
+  feed_remaining_kg NUMERIC,
+  feed_nutritional_table JSONB,
   veterinary_purpose TEXT,
   expiration_date TEXT,
   service_type TEXT,
@@ -237,10 +241,15 @@ CREATE TABLE IF NOT EXISTS public.manejo_registros (
   ovos_coletados NUMERIC NOT NULL,
   ovos_danificados NUMERIC NOT NULL,
   racao_kg NUMERIC NOT NULL,
+  formulation_id UUID,
+  purchased_feed_purchase_id UUID REFERENCES public.compras(id) ON DELETE SET NULL,
   porta_aberta BOOLEAN NOT NULL,
   peso_medio_ovos NUMERIC NOT NULL,
   tamanho_ovos TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_manejo_registros_purchased_feed_purchase_id
+  ON public.manejo_registros(purchased_feed_purchase_id);
 
 -- 13. Tabela public.disponibilidade_venda
 CREATE TABLE IF NOT EXISTS public.disponibilidade_venda (

@@ -212,6 +212,8 @@ export default function AppShell({
     const savedRoute = localStorage.getItem('active-route');
     return (savedRoute as RouteId) || 'inicio';
   });
+  const [manejoSection, setManejoSection] = useState<'registro' | 'cronograma'>('registro');
+  const [manejoScheduleAnimalId, setManejoScheduleAnimalId] = useState('');
   // Persist sidebar collapsed state
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     const saved = localStorage.getItem('sidebar-collapsed');
@@ -985,6 +987,16 @@ export default function AppShell({
   }, []);
 
   const removePurchase = useCallback(async (id: string) => {
+    const purchase = purchaseRecords.find((record) => record.id === id);
+    if (
+      purchase?.category === 'racao' &&
+      ((purchase.feedRemainingKg ?? 0) > 0 ||
+        manejoRecords.some((record) => record.purchasedFeedPurchaseId === id))
+    ) {
+      setCadastrosError('Não é possível excluir esta compra enquanto houver saldo ou registros de manejo vinculados.');
+      return;
+    }
+
     try {
       setIsCadastrosSyncing(true);
       setCadastrosError(null);
@@ -997,7 +1009,7 @@ export default function AppShell({
     } finally {
       setIsCadastrosSyncing(false);
     }
-  }, []);
+  }, [manejoRecords, purchaseRecords]);
 
   const syncFarmPopulationCount = useCallback(async (nextAnimals: AnimalRecord[]) => {
     const totalBirds = nextAnimals.reduce((sum, item) => sum + (item.currentQuantity ?? item.quantity), 0);
@@ -1788,10 +1800,20 @@ export default function AppShell({
 
     const canNavigate = hasAppAccess || route === 'assinatura';
     const targetRoute = canNavigate ? route : 'assinatura';
+    if (route === 'manejo') {
+      setManejoSection('registro');
+      setManejoScheduleAnimalId('');
+    }
     setActiveRoute(targetRoute);
     localStorage.setItem('active-route', targetRoute);
     setIsMobileSidebarOpen(false);
   }, [hasAppAccess, isAdmin, isDivulgador]);
+
+  const handleOpenManagementSchedule = useCallback((animalId?: string) => {
+    handleNavigate('manejo');
+    setManejoSection('cronograma');
+    setManejoScheduleAnimalId(animalId ?? '');
+  }, [handleNavigate]);
 
   const handleToggleSidebarCollapsed = useCallback(() => {
     setIsSidebarCollapsed((v) => !v);
@@ -1861,9 +1883,15 @@ export default function AppShell({
             manejos={manejoRecords}
             mortalities={mortalityRecords}
             healthRecords={healthRecords}
+            healthProfessionals={healthProfessionalRecords}
+            galpoes={galpaoRecords}
+            scheduledActivities={scheduledActivities}
             settings={appState.systemSettings}
             farm={appState.farm}
             onNavigate={handleNavigate}
+            onOpenManagementSchedule={handleOpenManagementSchedule}
+            onSaveHealthRecord={upsertHealth}
+            onSaveScheduledActivity={upsertScheduledActivity}
           />
         );
       case 'divulgadores':
@@ -1871,7 +1899,7 @@ export default function AppShell({
       case 'manejo':
         return (
           <ManejoPage
-            section="registro"
+            section={manejoSection}
             animals={animalRecords}
             galpoes={galpaoRecords}
             suppliers={supplierRecords}
@@ -1887,6 +1915,7 @@ export default function AppShell({
             scheduleTemplates={scheduleTemplates}
             scheduleTemplateItems={scheduleTemplateItems}
             scheduledActivities={scheduledActivities}
+            scheduleAnimalId={manejoScheduleAnimalId}
             onSaveScheduledActivity={upsertScheduledActivity}
             onDeleteScheduledActivity={removeScheduledActivity}
             onSaveScheduleTemplate={upsertScheduleTemplate}
@@ -1906,6 +1935,7 @@ export default function AppShell({
             onDeleteMortalityRecord={removeMortality}
             onSaveManejoRecord={upsertManejo}
             onDeleteManejoRecord={removeManejo}
+            onSavePurchase={upsertPurchase}
             onSaveDisponibilidadeVenda={upsertDisponibilidade}
             onDeleteDisponibilidadeVenda={removeDisponibilidade}
             onSaveFormulatedFeed={upsertFormulatedFeedStock}
@@ -1939,11 +1969,13 @@ export default function AppShell({
             ingredients={ingredientRecords}
             formulations={formulationRecords}
             formulatedFeedStock={formulatedFeedStockRecords}
+            purchases={purchaseRecords}
             onSaveIngredient={upsertIngredient}
             onDeleteIngredient={removeIngredient}
             onSaveFormulation={upsertFormulacao}
             onDeleteFormulation={removeFormulacao}
             onSaveFormulatedFeed={upsertFormulatedFeedStock}
+            onNavigateToPurchases={() => handleNavigate('compras')}
           />
         );
       case 'animais':

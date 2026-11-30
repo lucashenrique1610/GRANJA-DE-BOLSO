@@ -1,11 +1,12 @@
-import React, { useCallback, useMemo } from 'react';
-import { Calendar, Plus, CheckCircle2, FileDown, Edit3, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Calendar, Plus, CheckCircle2, FileDown, Edit3, Trash2, ChevronRight, Egg, Wheat, Scale } from 'lucide-react';
 import {
   AnimalRecord,
   ManejoRecord,
   DisponibilidadeVenda,
   FormulationRecord,
   FormulatedFeedStockRecord,
+  PurchaseRecord,
   IntelligentRecommendationContext,
   RecommendationFlow,
   Question,
@@ -31,6 +32,7 @@ interface RegistroManejoSectionProps {
   disponibilidadeVenda: DisponibilidadeVenda[];
   formulations: FormulationRecord[];
   formulatedFeedStock: FormulatedFeedStockRecord[];
+  purchases: PurchaseRecord[];
   onSaveManejoRecord: (record: ManejoRecord) => Promise<void> | void;
   onDeleteManejoRecord: (id: string) => Promise<void> | void;
   onSaveDisponibilidadeVenda: (record: DisponibilidadeVenda) => Promise<void> | void;
@@ -69,7 +71,7 @@ interface RegistroManejoSectionProps {
   answerQuestion?: (questionId: string, value: any) => void;
   resetQuestionnaire?: () => void;
 
-  handleSaveManejo: (event: React.FormEvent<HTMLFormElement>) => Promise<void>;
+  handleSaveManejo: (event: React.FormEvent<HTMLFormElement>) => Promise<boolean>;
   handleSaveDisponibilidade: (event: React.FormEvent<HTMLFormElement>) => Promise<void>;
   notifyValidation: (message: string) => boolean;
 }
@@ -81,6 +83,7 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
     disponibilidadeVenda,
     formulations,
     formulatedFeedStock,
+    purchases,
     onSaveManejoRecord,
     onDeleteManejoRecord,
     onSaveDisponibilidadeVenda,
@@ -121,13 +124,22 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
     notifyValidation,
   } = props;
 
+  const [manejoFormStep, setManejoFormStep] = useState(editingManejoId ? 4 : 1);
+
+  useEffect(() => {
+    setManejoFormStep(editingManejoId ? 4 : 1);
+  }, [editingManejoId]);
+
   const animalMap = useMemo(() => new Map(animals.map((animal) => [animal.id, animal])), [animals]);
 
   // Calculate feed stock and days remaining
   const feedSummary = useMemo(() => {
-    const totalStock = formulatedFeedStock
-      .filter(stock => stock.formulationId === manejoDraft.formulationId)
-      .reduce((sum, stock) => sum + stock.quantityKg, 0);
+    const selectedPurchase = purchases.find((purchase) => purchase.id === manejoDraft.purchasedFeedPurchaseId);
+    const totalStock = selectedPurchase
+      ? Number(selectedPurchase.feedRemainingKg ?? selectedPurchase.feedQuantityKg ?? 0)
+      : formulatedFeedStock
+          .filter(stock => stock.formulationId === manejoDraft.formulationId)
+          .reduce((sum, stock) => sum + stock.quantityKg, 0);
 
     const selectedAnimal = animals.find(a => a.id === manejoDraft.animalId);
     
@@ -148,7 +160,13 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
       totalStock,
       daysRemaining,
     };
-  }, [formulatedFeedStock, manejoDraft.formulationId, manejoDraft.animalId, animals]);
+  }, [formulatedFeedStock, manejoDraft.formulationId, manejoDraft.purchasedFeedPurchaseId, manejoDraft.animalId, animals, purchases]);
+
+  const selectedFeedValue = manejoDraft.purchasedFeedPurchaseId
+    ? `purchased:${manejoDraft.purchasedFeedPurchaseId}`
+    : manejoDraft.formulationId
+      ? `formulated:${manejoDraft.formulationId}`
+      : '';
 
   // Filtered and sorted Manejo Records
   const filteredManejoRecords = useMemo(() => {
@@ -197,6 +215,19 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
 
     return results;
   }, [manejoRecords, manejoSearch, manejoFilters, manejoSortBy, manejoSortOrder, animalMap]);
+
+  const submitManejoForm = async (event: React.FormEvent<HTMLFormElement>) => {
+    const saved = await handleSaveManejo(event);
+    if (saved) setManejoFormStep(1);
+  };
+
+  const continueFromProduction = () => {
+    if (manejoDraft.ovosDanificados > manejoDraft.ovosColetados) {
+      notifyValidation('A quantidade de ovos danificados não pode ser maior que a coletada.');
+      return;
+    }
+    setManejoFormStep(3);
+  };
 
   return (
     <section className="app-section-card">
@@ -273,218 +304,332 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
       
       {registroSubSection === 'form' && (
         <div className="mt-6">
-          <form className="grid gap-4 md:grid-cols-2" onSubmit={handleSaveManejo}>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Data</span>
-              <input
-                type="date"
-                value={manejoDraft.date}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, date: e.target.value }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Lote</span>
-              <select
-                value={manejoDraft.animalId}
-                onChange={(e) => {
-                  const selectedAnimalId = e.target.value;
-                  const selectedAnimal = animals.find((a) => a.id === selectedAnimalId);
-                  
-                  const matchingFormulation = formulations.find((f) => {
-                    const fAnimalId = String(f.animalId || '').trim();
-                    const sAnimalId = String(selectedAnimalId || '').trim();
-                    return fAnimalId === sAnimalId && fAnimalId !== '';
-                  });
-                  
-                  let recommendedRacaoKg = 0;
-                  if (selectedAnimal) {
-                    const ageDays = getBirdAgeInDays(selectedAnimal.birthDate);
-                    const phase = getPhaseByAge(ageDays);
-                    const birdCount = Math.max(0, Number(selectedAnimal.currentQuantity ?? selectedAnimal.quantity ?? 0));
-                    const consumptionPerBirdG = NUTRITIONAL_TARGETS[phase].consumption;
-                    recommendedRacaoKg = (consumptionPerBirdG * birdCount) / 1000;
-                  }
-                  setManejoDraft((prev) => ({
-                    ...prev,
-                    animalId: selectedAnimalId,
-                    formulationId: matchingFormulation?.id || '',
-                    racaoKg: recommendedRacaoKg,
-                  }));
-                }}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              >
-                <option value="">Selecione</option>
-                {animals.map((animal) => (
-                  <option key={animal.id} value={animal.id}>
-                    {getAnimalLabel(animal)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Turno</span>
-              <select
-                value={manejoDraft.turno}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, turno: e.target.value as any }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              >
-                {Object.entries(TURNO_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ovos Coletados</span>
-              <input
-                type="number"
-                min="0"
-                value={manejoDraft.ovosColetados}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, ovosColetados: Number(e.target.value) }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ovos Danificados</span>
-              <input
-                type="number"
-                min="0"
-                value={manejoDraft.ovosDanificados}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, ovosDanificados: Number(e.target.value) }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Formulação Utilizada</span>
-              <select
-                value={manejoDraft.formulationId}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, formulationId: e.target.value }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              >
-                <option value="">Selecione uma formulação</option>
-                {formulations.filter((f) => !f.animalId || f.animalId === manejoDraft.animalId).map((formulation) => (
-                  <option key={formulation.id} value={formulation.id}>
-                    {formulation.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ração (kg)</span>
-              <input
-                type="number"
-                min="0"
-                step="0.1"
-                value={manejoDraft.racaoKg}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, racaoKg: Number(e.target.value) }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Peso Médio Ovos (g)</span>
-              <input
-                type="number"
-                min="0"
-                step="0.1"
-                value={manejoDraft.pesoMedioOvos}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, pesoMedioOvos: Number(e.target.value) }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Tamanho dos Ovos</span>
-              <select
-                value={manejoDraft.tamanhoOvos}
-                onChange={(e) => setManejoDraft((prev) => ({ ...prev, tamanhoOvos: e.target.value }))}
-                className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
-              >
-                {Object.entries(TAMANHO_OVOS_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500 text-gray-500">Porta Aberta</span>
-              <div className="flex items-center gap-3 rounded-2xl border border-gray-200 bg-white px-4 py-3">
-                <input
-                  type="checkbox"
-                  checked={manejoDraft.portaAberta}
-                  onChange={(e) => setManejoDraft((prev) => ({ ...prev, portaAberta: e.target.checked }))}
-                />
-                <span className="text-sm text-[#0f1c2b]">{manejoDraft.portaAberta ? 'Sim' : 'Não'}</span>
+          <div className="mb-5 rounded-2xl border border-brand-primary/15 bg-brand-primary/5 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-bold text-[#0f1c2b]">Etapa {manejoFormStep} de 4</p>
+                <p className="mt-1 text-xs text-gray-600">Preencha uma parte por vez. Você pode revisar as etapas anteriores.</p>
               </div>
-            </label>
-            <div className="md:col-span-2 flex flex-wrap gap-3">
-              <button
-                type="submit"
-                disabled={isSyncing}
-                className="inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
-              >
-                <Plus className="h-4 w-4" />
-                {editingManejoId ? 'Atualizar Registro' : 'Salvar Registro'}
-              </button>
-              {editingManejoId && (
-                <button
-                  type="button"
-                  onClick={resetManejoForm}
-                  className="inline-flex items-center gap-2 rounded-full border border-gray-300 px-4 py-3 text-sm font-bold text-gray-700 transition-colors hover:bg-slate-50"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Cancelar
-                </button>
-              )}
+              <span className="text-sm font-bold text-brand-primary">{Math.round((manejoFormStep / 4) * 100)}%</span>
             </div>
-          </form>
-
-          <div className="mt-8 rounded-2xl border border-gray-200 bg-slate-50 p-4">
-            <h3 className="text-sm font-extrabold text-[#0f1c2b]">Resumo Rápido</h3>
-            <div className="mt-4 grid gap-4 md:grid-cols-3">
-              <div className="text-center">
-                <p className="text-xs text-gray-500">Ovos Bons</p>
-                <p className="text-2xl font-extrabold text-[#0f1c2b]">
-                  {manejoDraft.ovosColetados - manejoDraft.ovosDanificados}
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500">Taxa de Danificação</p>
-                <p className="text-2xl font-extrabold text-[#0f1c2b]">
-                  {manejoDraft.ovosColetados > 0
-                    ? `${((manejoDraft.ovosDanificados / manejoDraft.ovosColetados) * 100).toFixed(1)}%`
-                    : '-'}
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500">Ovos/Danificados</p>
-                <p className="text-2xl font-extrabold text-[#0f1c2b]">
-                  {manejoDraft.ovosColetados} / {manejoDraft.ovosDanificados}
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500">Ração Disponível</p>
-                <p className="text-2xl font-extrabold text-[#0f1c2b]">
-                  {feedSummary.totalStock.toFixed(1)} kg
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500">Dias de Ração</p>
-                <p className="text-2xl font-extrabold text-[#0f1c2b]">
-                  {feedSummary.daysRemaining !== null 
-                    ? `${Math.floor(feedSummary.daysRemaining)} dias` 
-                    : '-'}
-                </p>
-              </div>
-              <div className="text-center">
-                <p className="text-xs text-gray-500">Ração do Dia</p>
-                <p className="text-2xl font-extrabold text-[#0f1c2b]">
-                  {manejoDraft.racaoKg.toFixed(1)} kg
-                </p>
-              </div>
+            <div
+              className="mt-3 h-2 overflow-hidden rounded-full bg-white"
+              role="progressbar"
+              aria-label="Progresso do registro de manejo"
+              aria-valuemin={1}
+              aria-valuemax={4}
+              aria-valuenow={manejoFormStep}
+            >
+              <div
+                className="h-full rounded-full bg-brand-primary transition-all"
+                style={{ width: `${(manejoFormStep / 4) * 100}%` }}
+              />
             </div>
           </div>
+
+          <form className="space-y-4" onSubmit={submitManejoForm}>
+            <section className="rounded-2xl border border-gray-200 bg-white p-5">
+              <div className="mb-4 flex items-center gap-3">
+                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-primary/10 text-sm font-extrabold text-brand-primary">1</span>
+                <div>
+                  <h3 className="font-extrabold text-[#0f1c2b]">Identificação</h3>
+                  <p className="text-sm text-gray-500">Escolha a data, o lote e o turno do manejo.</p>
+                </div>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Data</span>
+                  <input
+                    type="date"
+                    value={manejoDraft.date}
+                    onChange={(e) => setManejoDraft((prev) => ({ ...prev, date: e.target.value }))}
+                    className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                  />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Lote</span>
+                  <select
+                    value={manejoDraft.animalId}
+                    onChange={(e) => {
+                      const selectedAnimalId = e.target.value;
+                      const selectedAnimal = animals.find((a) => a.id === selectedAnimalId);
+                      const matchingFormulation = formulations.find((f) => {
+                        const fAnimalId = String(f.animalId || '').trim();
+                        const sAnimalId = String(selectedAnimalId || '').trim();
+                        return fAnimalId === sAnimalId && fAnimalId !== '';
+                      });
+
+                      let recommendedRacaoKg = 0;
+                      if (selectedAnimal) {
+                        const ageDays = getBirdAgeInDays(selectedAnimal.birthDate);
+                        const phase = getPhaseByAge(ageDays);
+                        const birdCount = Math.max(0, Number(selectedAnimal.currentQuantity ?? selectedAnimal.quantity ?? 0));
+                        const consumptionPerBirdG = NUTRITIONAL_TARGETS[phase].consumption;
+                        recommendedRacaoKg = (consumptionPerBirdG * birdCount) / 1000;
+                      }
+                      setManejoDraft((prev) => ({
+                        ...prev,
+                        animalId: selectedAnimalId,
+                        formulationId: matchingFormulation?.id || '',
+                        purchasedFeedPurchaseId: undefined,
+                        racaoKg: recommendedRacaoKg,
+                      }));
+                      if (!selectedAnimalId) setManejoFormStep(1);
+                    }}
+                    className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                  >
+                    <option value="">Selecione</option>
+                    {animals.map((animal) => (
+                      <option key={animal.id} value={animal.id}>
+                        {getAnimalLabel(animal)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Turno</span>
+                  <select
+                    value={manejoDraft.turno}
+                    onChange={(e) => setManejoDraft((prev) => ({ ...prev, turno: e.target.value as ManejoRecord['turno'] }))}
+                    className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                  >
+                    {Object.entries(TURNO_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {manejoFormStep === 1 && (
+                <button
+                  type="button"
+                  onClick={() => setManejoFormStep(2)}
+                  disabled={!manejoDraft.date || !manejoDraft.animalId}
+                  className="mt-5 inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Informar produção
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              )}
+            </section>
+
+            {manejoFormStep >= 2 && (
+              <section className="rounded-2xl border border-gray-200 bg-white p-5">
+                <div className="mb-4 flex items-center gap-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-primary/10 text-brand-primary"><Egg className="h-4 w-4" /></span>
+                  <div>
+                    <h3 className="font-extrabold text-[#0f1c2b]">Produção de ovos</h3>
+                    <p className="text-sm text-gray-500">Registre a coleta e os ovos danificados.</p>
+                  </div>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ovos coletados</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={manejoDraft.ovosColetados}
+                      onChange={(e) => setManejoDraft((prev) => ({ ...prev, ovosColetados: Number(e.target.value) }))}
+                      className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ovos danificados</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={manejoDraft.ovosDanificados}
+                      onChange={(e) => setManejoDraft((prev) => ({ ...prev, ovosDanificados: Number(e.target.value) }))}
+                      className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                    />
+                  </label>
+                </div>
+                {manejoFormStep === 2 && (
+                  <button
+                    type="button"
+                    onClick={continueFromProduction}
+                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover"
+                  >
+                    Informar alimentação
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                )}
+              </section>
+            )}
+
+            {manejoFormStep >= 3 && (
+              <section className="rounded-2xl border border-gray-200 bg-white p-5">
+                <div className="mb-4 flex items-center gap-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-primary/10 text-brand-primary"><Wheat className="h-4 w-4" /></span>
+                  <div>
+                    <h3 className="font-extrabold text-[#0f1c2b]">Alimentação</h3>
+                    <p className="text-sm text-gray-500">A ração sugerida acompanha o lote e pode ser ajustada.</p>
+                  </div>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ração utilizada</span>
+                    <select
+                      value={selectedFeedValue}
+                      onChange={(e) => {
+                        const [source, id] = e.target.value.split(':', 2);
+                        setManejoDraft((prev) => ({
+                          ...prev,
+                          formulationId: source === 'formulated' ? id : '',
+                          purchasedFeedPurchaseId: source === 'purchased' ? id : undefined,
+                        }));
+                      }}
+                      className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                    >
+                      <option value="">Selecione uma ração</option>
+                      <optgroup label="Produção própria">
+                        {formulations.filter((f) => !f.animalId || f.animalId === manejoDraft.animalId).map((formulation) => (
+                          <option key={formulation.id} value={`formulated:${formulation.id}`}>
+                            {formulation.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Ração comprada">
+                        {purchases.map((purchase) => (
+                          <option key={purchase.id} value={`purchased:${purchase.id}`}>
+                            {purchase.itemName} — {Number(purchase.feedRemainingKg ?? purchase.feedQuantityKg ?? 0).toFixed(1)} kg disponíveis
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Ração consumida (kg)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={manejoDraft.racaoKg}
+                      onChange={(e) => setManejoDraft((prev) => ({ ...prev, racaoKg: Number(e.target.value) }))}
+                      className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                    />
+                  </label>
+                </div>
+                {manejoFormStep === 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setManejoFormStep(4)}
+                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover"
+                  >
+                    Informar qualidade e ambiente
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                )}
+              </section>
+            )}
+
+            {manejoFormStep >= 4 && (
+              <section className="rounded-2xl border border-gray-200 bg-white p-5">
+                <div className="mb-4 flex items-center gap-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-primary/10 text-brand-primary"><Scale className="h-4 w-4" /></span>
+                  <div>
+                    <h3 className="font-extrabold text-[#0f1c2b]">Qualidade e ambiente</h3>
+                    <p className="text-sm text-gray-500">Esses dados são opcionais e ajudam a acompanhar o lote.</p>
+                  </div>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Peso médio dos ovos (g)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={manejoDraft.pesoMedioOvos}
+                      onChange={(e) => setManejoDraft((prev) => ({ ...prev, pesoMedioOvos: Number(e.target.value) }))}
+                      className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Tamanho dos ovos</span>
+                    <select
+                      value={manejoDraft.tamanhoOvos}
+                      onChange={(e) => setManejoDraft((prev) => ({ ...prev, tamanhoOvos: e.target.value }))}
+                      className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                    >
+                      {Object.entries(TAMANHO_OVOS_LABELS).map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Porta aberta</span>
+                    <div className="flex items-center gap-3 rounded-2xl border border-gray-200 bg-white px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={manejoDraft.portaAberta}
+                        onChange={(e) => setManejoDraft((prev) => ({ ...prev, portaAberta: e.target.checked }))}
+                      />
+                      <span className="text-sm text-[#0f1c2b]">{manejoDraft.portaAberta ? 'Sim' : 'Não'}</span>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="mt-6 rounded-2xl bg-slate-50 p-4">
+                  <h4 className="text-sm font-extrabold text-[#0f1c2b]">Resumo do registro</h4>
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <p className="text-xs text-gray-500">Ovos bons</p>
+                      <p className="text-xl font-extrabold text-[#0f1c2b]">{manejoDraft.ovosColetados - manejoDraft.ovosDanificados}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Taxa de danificação</p>
+                      <p className="text-xl font-extrabold text-[#0f1c2b]">
+                        {manejoDraft.ovosColetados > 0
+                          ? `${((manejoDraft.ovosDanificados / manejoDraft.ovosColetados) * 100).toFixed(1)}%`
+                          : '-'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Ração do dia</p>
+                      <p className="text-xl font-extrabold text-[#0f1c2b]">{manejoDraft.racaoKg.toFixed(1)} kg</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Ração disponível</p>
+                      <p className="text-xl font-extrabold text-[#0f1c2b]">{feedSummary.totalStock.toFixed(1)} kg</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">Dias de ração estimados</p>
+                      <p className="text-xl font-extrabold text-[#0f1c2b]">
+                        {feedSummary.daysRemaining !== null ? `${Math.floor(feedSummary.daysRemaining)} dias` : '-'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-5 flex flex-wrap gap-3">
+                  <button
+                    type="submit"
+                    disabled={isSyncing}
+                    className="inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
+                  >
+                    <Plus className="h-4 w-4" />
+                    {editingManejoId ? 'Atualizar registro' : 'Salvar registro'}
+                  </button>
+                  {editingManejoId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetManejoForm();
+                        setManejoFormStep(1);
+                      }}
+                      className="inline-flex items-center gap-2 rounded-full border border-gray-300 px-4 py-3 text-sm font-bold text-gray-700 transition-colors hover:bg-slate-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Cancelar edição
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+          </form>
         </div>
       )}
       
@@ -760,7 +905,7 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
                       Ração (kg)
                     </th>
                     <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-[0.08em] text-gray-500">
-                      Formulação
+                      Ração
                     </th>
                     <th className="px-4 py-3 text-left text-xs font-bold uppercase tracking-[0.08em] text-gray-500">
                       Ações
@@ -771,6 +916,7 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
                   {filteredManejoRecords.map((record) => {
                     const animal = animalMap.get(record.animalId);
                     const formulation = formulations.find((f) => f.id === record.formulationId);
+                    const purchasedFeed = purchases.find((purchase) => purchase.id === record.purchasedFeedPurchaseId);
                     const ovosBons = record.ovosColetados - record.ovosDanificados;
                     return (
                       <tr key={record.id}>
@@ -790,7 +936,7 @@ export function RegistroManejoSection(props: RegistroManejoSectionProps) {
                         <td className="px-4 py-3 text-sm font-bold text-green-600">{numberFormatter.format(ovosBons)}</td>
                         <td className="px-4 py-3 text-sm text-[#0f1c2b]">{record.racaoKg}</td>
                         <td className="px-4 py-3 text-sm text-gray-500">
-                          {formulation ? formulation.name : '-'}
+                          {purchasedFeed?.itemName || formulation?.name || '-'}
                         </td>
                         <td className="px-4 py-3 text-sm">
                           <div className="flex gap-2">

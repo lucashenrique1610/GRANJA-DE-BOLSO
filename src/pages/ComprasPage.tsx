@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Edit3, Plus, Search, Trash2, X } from 'lucide-react';
-import { AnimalRecord, PurchaseCategory, PurchasePaymentStatus, PurchaseRecord, SupplierRecord } from '@/types';
+import { AnimalRecord, CommercialFeedNutritionalTable, PurchaseCategory, PurchasePaymentStatus, PurchaseRecord, SupplierRecord } from '@/types';
 import { useToast } from '@/components/ui/ToastProvider';
+import { calculatePurchasedFeedQuantityKg } from '@/lib/formulation';
 
 interface ComprasPageProps {
   records: PurchaseRecord[];
@@ -36,6 +37,24 @@ const PAYMENT_STATUS_LABELS: Record<PurchasePaymentStatus, string> = {
   pago: 'Pago',
 };
 
+const COMMERCIAL_FEED_NUTRIENTS: Array<{
+  key: keyof CommercialFeedNutritionalTable;
+  label: string;
+  unit: string;
+}> = [
+  { key: 'proteinMin', label: 'Proteína bruta mínima', unit: '%' },
+  { key: 'energyKcalKg', label: 'Energia metabolizável', unit: 'kcal/kg' },
+  { key: 'calciumMin', label: 'Cálcio mínimo', unit: '%' },
+  { key: 'calciumMax', label: 'Cálcio máximo', unit: '%' },
+  { key: 'phosphorusAvailable', label: 'Fósforo disponível', unit: '%' },
+  { key: 'methionine', label: 'Metionina', unit: '%' },
+  { key: 'metCis', label: 'Metionina + cistina', unit: '%' },
+  { key: 'lysine', label: 'Lisina', unit: '%' },
+  { key: 'fiberMax', label: 'Fibra bruta máxima', unit: '%' },
+  { key: 'etherExtractMin', label: 'Extrato etéreo mínimo', unit: '%' },
+  { key: 'moistureMax', label: 'Umidade máxima', unit: '%' },
+];
+
 const PURCHASE_CATEGORY_CONFIG: Record<
   PurchaseCategory,
   {
@@ -66,7 +85,7 @@ const PURCHASE_CATEGORY_CONFIG: Record<
     quantityStep: 0.01,
     unitLabel: 'Unidade da ração',
     unitPlaceholder: 'Ex: saco',
-    unitOptions: ['saco', 'kg', 'ton', 'fardo'],
+    unitOptions: ['kg', 'saco', 'ton', 'fardo'],
     unitPriceLabel: 'Valor por unidade/saco',
     invoiceLabel: 'Nota da ração',
     notesPlaceholder: 'Lote atendido, composição, condições de entrega e observações da compra de ração.',
@@ -195,6 +214,10 @@ const emptyPurchaseRecord = (): Omit<PurchaseRecord, 'id' | 'createdAt'> => ({
   expirationDate: '',
   serviceType: '',
   operationalArea: '',
+  feedBagWeightKg: undefined,
+  feedQuantityKg: undefined,
+  feedRemainingKg: undefined,
+  feedNutritionalTable: undefined,
 });
 
 function isCurrentMonth(date: string) {
@@ -230,6 +253,10 @@ function normalizeDraftForCategory(
     expirationDate: category === 'insumo_veterinario' ? previous.expirationDate : '',
     serviceType: category === 'mao_de_obra' ? previous.serviceType : '',
     operationalArea: category === 'material_operacional' ? previous.operationalArea : '',
+    feedBagWeightKg: category === 'racao' ? previous.feedBagWeightKg : undefined,
+    feedQuantityKg: category === 'racao' ? previous.feedQuantityKg : undefined,
+    feedRemainingKg: category === 'racao' ? previous.feedRemainingKg : undefined,
+    feedNutritionalTable: category === 'racao' ? previous.feedNutritionalTable : undefined,
   };
 }
 
@@ -360,6 +387,28 @@ export default function ComprasPage({
     if (!draft.purchaseDate) return 'Informe a data da compra.';
     if (draft.quantity <= 0) return 'A quantidade deve ser maior que zero.';
     if (draft.unitPrice < 0) return 'O valor unitário não pode ser negativo.';
+    if (draft.category === 'racao') {
+      const feedQuantityKg = calculatePurchasedFeedQuantityKg(draft);
+      if (feedQuantityKg === null) {
+        return draft.unit === 'saco' || draft.unit === 'fardo'
+          ? 'Informe o peso de cada saco ou fardo para controlar o estoque em kg.'
+          : 'Selecione uma unidade de compra válida para ração.';
+      }
+
+      const previous = editingId ? records.find((record) => record.id === editingId) : undefined;
+      const alreadyConsumed = Math.max(
+        0,
+        (previous?.feedQuantityKg ?? 0) - (previous?.feedRemainingKg ?? 0),
+      );
+      if (feedQuantityKg < alreadyConsumed) {
+        return `A quantidade não pode ficar abaixo do já consumido (${alreadyConsumed.toFixed(2)} kg).`;
+      }
+
+      const invalidNutrient = Object.values(draft.feedNutritionalTable ?? {}).some(
+        (value) => value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0),
+      );
+      if (invalidNutrient) return 'Revise os valores da tabela nutricional: use números iguais ou maiores que zero.';
+    }
     if ((draft.category === 'racao' || draft.category === 'ingrediente_racao') && !draft.feedClassification.trim()) {
       return 'Informe a classificação da ração ou ingrediente.';
     }
@@ -389,6 +438,23 @@ export default function ComprasPage({
       createdAt: editingId ? records.find((record) => record.id === editingId)?.createdAt ?? new Date().toISOString() : new Date().toISOString(),
       totalPrice: Number((draft.quantity * draft.unitPrice).toFixed(2)),
     };
+    if (draft.category === 'racao') {
+      const feedQuantityKg = calculatePurchasedFeedQuantityKg(draft);
+      const previous = editingId ? records.find((record) => record.id === editingId) : undefined;
+      const alreadyConsumed = Math.max(
+        0,
+        (previous?.feedQuantityKg ?? 0) - (previous?.feedRemainingKg ?? 0),
+      );
+      payload.feedQuantityKg = feedQuantityKg ?? undefined;
+      payload.feedRemainingKg = feedQuantityKg === null
+        ? undefined
+        : Number((feedQuantityKg - alreadyConsumed).toFixed(3));
+    } else {
+      payload.feedBagWeightKg = undefined;
+      payload.feedQuantityKg = undefined;
+      payload.feedRemainingKg = undefined;
+      payload.feedNutritionalTable = undefined;
+    }
 
     try {
       setIsSubmitting(true);
@@ -581,8 +647,27 @@ export default function ComprasPage({
               <span className="text-xs text-gray-500">{categoryConfig.unitPlaceholder}</span>
             </label>
 
+            {draft.category === 'racao' && (draft.unit === 'saco' || draft.unit === 'fardo') && (
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">Peso por saco/fardo (kg)</span>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={draft.feedBagWeightKg ?? ''}
+                  onChange={(event) => handleDraftChange('feedBagWeightKg', event.target.value ? Number(event.target.value) : undefined)}
+                  className="w-full rounded-2xl border border-gray-300 bg-white px-4 py-3 text-sm text-[#0f1c2b] outline-none transition-colors focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                  required
+                />
+              </label>
+            )}
+
             <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">{categoryConfig.unitPriceLabel}</span>
+              <span className="text-xs font-bold uppercase tracking-[0.08em] text-gray-500">
+                {draft.category === 'racao' && draft.unit === 'kg'
+                  ? 'Preço por kg'
+                  : categoryConfig.unitPriceLabel}
+              </span>
               <input
                 type="number"
                 min={0}
@@ -637,6 +722,41 @@ export default function ComprasPage({
                   required
                 />
               </label>
+            )}
+
+            {draft.category === 'racao' && (
+              <div className="md:col-span-2 rounded-2xl border border-gray-200 bg-slate-50 p-4">
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#0f1c2b]">Tabela nutricional do rótulo</h3>
+                  <p className="mt-1 text-xs text-gray-500">
+                    Informe somente os valores que aparecem na embalagem. Campos vazios ficam como não informados.
+                  </p>
+                </div>
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {COMMERCIAL_FEED_NUTRIENTS.map((nutrient) => (
+                    <label key={nutrient.key} className="flex flex-col gap-1.5">
+                      <span className="text-xs font-bold text-gray-600">{nutrient.label} ({nutrient.unit})</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={draft.feedNutritionalTable?.[nutrient.key] ?? ''}
+                        onChange={(event) => {
+                          const value = event.target.value === '' ? undefined : Number(event.target.value);
+                          setDraft((previous) => ({
+                            ...previous,
+                            feedNutritionalTable: {
+                              ...previous.feedNutritionalTable,
+                              [nutrient.key]: value,
+                            },
+                          }));
+                        }}
+                        className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm text-[#0f1c2b] outline-none transition-colors focus:border-brand-primary focus:ring-1 focus:ring-brand-primary"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
             )}
 
             {draft.category === 'insumo_veterinario' && (
@@ -857,7 +977,37 @@ export default function ComprasPage({
                             <span className="rounded-full bg-white px-3 py-1">{PAYMENT_STATUS_LABELS[record.paymentStatus]}</span>
                             {record.linkedAnimalId && linkedAnimal && <span className="rounded-full bg-white px-3 py-1">{getAnimalLabel(linkedAnimal)}</span>}
                             {record.invoiceNumber && <span className="rounded-full bg-white px-3 py-1">{record.invoiceNumber}</span>}
+                            {record.category === 'racao' && record.feedQuantityKg !== undefined && (
+                              <span className="rounded-full bg-emerald-50 px-3 py-1 text-emerald-800">
+                                Saldo: {Number(record.feedRemainingKg ?? record.feedQuantityKg).toFixed(2)} / {record.feedQuantityKg.toFixed(2)} kg
+                              </span>
+                            )}
                           </div>
+                          {record.category === 'racao' && (
+                            <details className="mt-3 rounded-xl bg-white px-3 py-2">
+                              <summary className="cursor-pointer text-xs font-bold text-gray-600">
+                                Consultar tabela nutricional
+                              </summary>
+                              {Object.entries(record.feedNutritionalTable ?? {}).filter(
+                                ([, value]) => value !== undefined,
+                              ).length > 0 ? (
+                                <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                  {COMMERCIAL_FEED_NUTRIENTS.filter(
+                                    ({ key }) => record.feedNutritionalTable?.[key] !== undefined,
+                                  ).map(({ key, label, unit }) => (
+                                    <div key={key}>
+                                      <dt className="text-[11px] text-gray-500">{label}</dt>
+                                      <dd className="text-xs font-bold text-[#0f1c2b]">
+                                        {record.feedNutritionalTable?.[key]} {unit}
+                                      </dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              ) : (
+                                <p className="mt-2 text-xs text-gray-500">Tabela não informada.</p>
+                              )}
+                            </details>
+                          )}
                         </div>
                       </div>
 

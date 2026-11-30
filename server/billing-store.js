@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import Stripe from 'stripe';
+import WebSocket from 'ws';
 import { getBillingPlanByPriceId } from './billing-config.js';
 import { instrumentSupabaseClient, Logger } from './observability.js';
 
@@ -52,6 +53,9 @@ export function getSupabaseAdminClient() {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
+      },
+      realtime: {
+        transport: WebSocket,
       },
     }),
     new Logger(),

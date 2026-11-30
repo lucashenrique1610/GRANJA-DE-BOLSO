@@ -9,8 +9,17 @@ import {
   FarmConfigData,
   UnifiedWeatherData,
   HealthRecord,
+  HealthProfessionalRecord,
+  GalpaoRecord,
+  ScheduledActivity,
 } from '@/types';
 import { getWeatherData, searchCity, readWeatherCache } from '@/lib/weather';
+import {
+  getScheduleDashboardSummary,
+  parseCalendarDate,
+  SCHEDULE_CATEGORY_LABELS,
+  todayCalendarDate,
+} from '@/lib/cronograma';
 import { RouteId } from '@/components/Sidebar';
 import {
   TrendingUp,
@@ -33,13 +42,13 @@ import {
   PieChart,
   History,
   Scale,
-  AlertTriangle,
-  Syringe,
+  CalendarDays,
 } from 'lucide-react';
 import {
   aggregateUnifiedHealthAlerts,
   buildCaipiraHealthRules,
 } from '@/lib/vaccineCaipiraMG';
+import HealthAlertsPanel from '@/components/HealthAlertsPanel';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -73,9 +82,15 @@ interface InicioPageProps {
   manejos: ManejoRecord[];
   mortalities: MortalityRecord[];
   healthRecords?: HealthRecord[];
+  healthProfessionals: HealthProfessionalRecord[];
+  galpoes: GalpaoRecord[];
+  scheduledActivities: ScheduledActivity[];
   settings: SystemSettingsData;
   farm: FarmConfigData;
   onNavigate: (route: RouteId) => void;
+  onOpenManagementSchedule: (animalId?: string) => void;
+  onSaveHealthRecord: (record: HealthRecord) => Promise<void> | void;
+  onSaveScheduledActivity: (record: ScheduledActivity) => Promise<void> | void;
 }
 
 const currencyFormatter = new Intl.NumberFormat('pt-BR', {
@@ -85,6 +100,13 @@ const currencyFormatter = new Intl.NumberFormat('pt-BR', {
 
 const numberFormatter = new Intl.NumberFormat('pt-BR');
 
+function formatScheduledDate(value: string) {
+  const date = parseCalendarDate(value);
+  return date
+    ? new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(date)
+    : 'Data inválida';
+}
+
 export default function InicioPage({
   animals,
   vendas,
@@ -92,11 +114,18 @@ export default function InicioPage({
   manejos,
   mortalities,
   healthRecords = [],
+  healthProfessionals,
+  galpoes,
+  scheduledActivities,
   settings,
   farm,
   onNavigate,
+  onOpenManagementSchedule,
+  onSaveHealthRecord,
+  onSaveScheduledActivity,
 }: InicioPageProps) {
   const today = new Date();
+  const scheduleToday = todayCalendarDate(today);
   
   const [weatherData, setWeatherData] = useState<UnifiedWeatherData | null>(null);
   const [performancePeriod, setPerformancePeriod] = useState<7 | 15 | 30>(7);
@@ -116,9 +145,15 @@ export default function InicioPage({
       animals,
       healthRecords,
       rules: healthRules,
-      maxDaysWindow: 30,
+      scheduledActivities,
+      maxDaysWindow: 2,
     });
-  }, [animals, healthRecords, healthRules]);
+  }, [animals, healthRecords, healthRules, scheduledActivities]);
+
+  const scheduleSummary = useMemo(
+    () => getScheduleDashboardSummary(scheduledActivities, scheduleToday),
+    [scheduledActivities, scheduleToday],
+  );
   
   useEffect(() => {
     async function loadWeather() {
@@ -443,36 +478,94 @@ export default function InicioPage({
         )}
       </div>
 
-      {/* Notificação sutil de Saúde (apenas lembrete para visitar a aba Saúde) */}
-      {healthAlerts.length > 0 && (
-        <div
-          onClick={() => onNavigate('manejo')}
-          className="rounded-2xl border border-slate-200 dark:border-slate-700/60 bg-white/80 dark:bg-slate-900/60 backdrop-blur px-4 py-3 shadow-sm cursor-pointer hover:bg-white dark:hover:bg-slate-900/80 hover:shadow-md transition-all group"
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="h-9 w-9 shrink-0 rounded-xl bg-brand-primary/10 dark:bg-brand-primary/20 flex items-center justify-center text-brand-primary">
-              <Syringe className="h-4.5 w-4.5" />
+      <HealthAlertsPanel
+        alerts={healthAlerts}
+        animals={animals}
+        galpoes={galpoes}
+        healthRecords={healthRecords}
+        healthProfessionals={healthProfessionals}
+        scheduledActivities={scheduledActivities}
+        onSaveHealthRecord={onSaveHealthRecord}
+        onSaveScheduledActivity={onSaveScheduledActivity}
+      />
+
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-700/60 bg-white/90 dark:bg-slate-900/70 p-4 md:p-5 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 shrink-0 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
+              <CalendarDays className="h-5 w-5" />
             </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-bold text-[#0f1c2b] dark:text-slate-100">
-                  Acompanhamentos de Saúde Pendentes
-                </h3>
-                <span className="inline-flex items-center rounded-full bg-brand-primary/10 dark:bg-brand-primary/20 text-brand-primary px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.14em]">
-                  {healthAlerts.length} pend{healthAlerts.length === 1 ? 'a' : 'as'}
-                </span>
-              </div>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Há vacinas, tratamentos ou consultas programadas. Consulte a aba Saúde para detalhes.
-              </p>
+            <div>
+              <h2 className="text-base md:text-lg font-bold text-slate-800 dark:text-slate-100">Plano de manejo</h2>
+              <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400">Atividades programadas por lote</p>
             </div>
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 group-hover:text-brand-primary dark:group-hover:text-brand-primary transition-colors">
-              Ver Saúde
-              <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-0.5 transition-transform" />
-            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {scheduleSummary.overdueCount > 0 && (
+              <span className="rounded-full bg-red-100 dark:bg-red-900/40 px-3 py-1 text-xs font-bold text-red-700 dark:text-red-300">
+                {scheduleSummary.overdueCount} atrasada{scheduleSummary.overdueCount === 1 ? '' : 's'}
+              </span>
+            )}
+            {scheduleSummary.pendingCount > 0 && (
+              <span className="rounded-full bg-amber-100 dark:bg-amber-900/40 px-3 py-1 text-xs font-bold text-amber-800 dark:text-amber-300">
+                {scheduleSummary.pendingCount} pendente{scheduleSummary.pendingCount === 1 ? '' : 's'}
+              </span>
+            )}
           </div>
         </div>
-      )}
+
+        {scheduleSummary.activities.length > 0 ? (
+          <ul className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+            {scheduleSummary.activities.slice(0, 3).map(({ activity, status }) => {
+              const animal = animals.find((record) => record.id === activity.animalId);
+              const dueLabel = status === 'atrasada'
+                ? 'Atrasada'
+                : activity.scheduledDate === scheduleToday
+                  ? 'Hoje'
+                  : formatScheduledDate(activity.scheduledDate);
+
+              return (
+                <li key={activity.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{activity.title}</p>
+                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                      {animal?.tag || 'Lote não encontrado'} · {SCHEDULE_CATEGORY_LABELS[activity.category]}
+                    </p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${
+                    status === 'atrasada'
+                      ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                      : activity.scheduledDate === scheduleToday
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                  }`}>
+                    {dueLabel}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="mt-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 px-3 py-3 text-sm text-slate-600 dark:text-slate-300">
+            {scheduledActivities.length === 0
+              ? 'Nenhuma atividade foi adicionada ao cronograma. Abra o plano para aplicar um modelo ou cadastrar atividades.'
+              : 'Nenhuma atividade pendente ou atrasada no momento.'}
+          </p>
+        )}
+
+        <div className="mt-4 flex justify-end">
+          <button
+            type="button"
+            onClick={() => onOpenManagementSchedule(
+              scheduleSummary.activities[0]?.activity.animalId ?? animals[0]?.id,
+            )}
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
+          >
+            {scheduledActivities.length === 0 ? 'Montar plano de manejo' : 'Abrir cronograma'}
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      </section>
 
       {/* KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">

@@ -13,6 +13,7 @@ import {
   HealthRecord,
   HealthProfessionalRecord,
   PurchaseRecord,
+  ScheduledActivity,
   SupplierRecord,
 } from '@/types';
 import {
@@ -30,6 +31,7 @@ import {
   generateAdultVaccineReminders,
   buildCaipiraHealthRules,
 } from '@/lib/vaccineCaipiraMG';
+import { parseCalendarDate, todayCalendarDate } from '@/lib/cronograma';
 
 type CalendarCommitmentStatus = 'atrasado' | 'hoje' | 'proximo' | 'pendente' | 'agendado';
 
@@ -39,7 +41,7 @@ interface CalendarCommitment {
   title: string;
   animalTag: string;
   status: CalendarCommitmentStatus;
-  source: 'calendario_oficial' | 'proxima_dose';
+  source: 'calendario_oficial' | 'proxima_dose' | 'cronograma';
 }
 
 const WEEKDAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sab'];
@@ -57,11 +59,28 @@ function getGalpaoLabel(galpao: GalpaoRecord): string {
 }
 
 function formatDateKey(value: string | Date): string {
-  const date = typeof value === 'string' ? new Date(value) : value;
+  if (typeof value === 'string') {
+    const calendarDate = parseCalendarDate(value);
+    if (calendarDate) {
+      return [
+        calendarDate.getUTCFullYear(),
+        String(calendarDate.getUTCMonth() + 1).padStart(2, '0'),
+        String(calendarDate.getUTCDate()).padStart(2, '0'),
+      ].join('-');
+    }
+  }
+  const date = value instanceof Date ? value : new Date(value);
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function getDaysFromToday(value: string): number | null {
+  const date = parseCalendarDate(value);
+  const today = parseCalendarDate(todayCalendarDate());
+  if (!date || !today) return null;
+  return Math.round((date.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
 }
 
 function startOfMonth(date: Date): Date {
@@ -82,6 +101,15 @@ function buildCalendarDays(monthDate: Date): Date[] {
 
 function isSameMonth(date: Date, monthDate: Date): boolean {
   return date.getFullYear() === monthDate.getFullYear() && date.getMonth() === monthDate.getMonth();
+}
+
+function isCalendarDateInMonth(value: string, monthDate: Date): boolean {
+  const date = parseCalendarDate(value);
+  return Boolean(
+    date &&
+    date.getUTCFullYear() === monthDate.getFullYear() &&
+    date.getUTCMonth() === monthDate.getMonth(),
+  );
 }
 
 function formatMonthLabel(date: Date): string {
@@ -150,6 +178,7 @@ interface SaudeSectionProps {
   galpoes: GalpaoRecord[];
   healthRecords: HealthRecord[];
   healthProfessionals: HealthProfessionalRecord[];
+  scheduledActivities: ScheduledActivity[];
   purchases: PurchaseRecord[];
   suppliers: SupplierRecord[];
   isLoading: boolean;
@@ -162,8 +191,6 @@ interface SaudeSectionProps {
   setHealthDraft: (draft: Omit<HealthRecord, 'id' | 'createdAt'>) => void;
   healthHasNextDose: boolean;
   setHealthHasNextDose: (has: boolean) => void;
-  readHealthAlerts: Set<string>;
-  setReadHealthAlerts: (alerts: Set<string>) => void;
   stockSearch: string;
   setStockSearch: (search: string) => void;
   healthFilter: string;
@@ -181,6 +208,7 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
   galpoes,
   healthRecords,
   healthProfessionals,
+  scheduledActivities,
   isLoading,
   isSyncing,
   setIsHealthFormOpen,
@@ -237,14 +265,14 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
 
   const vaccineReminders = useMemo(
     () => [
-      ...generateVaccineReminders(animals, healthRecords, healthRules),
-      ...generateAdultVaccineReminders(animals, healthRecords),
+      ...generateVaccineReminders(animals, healthRecords, healthRules, scheduledActivities),
+      ...generateAdultVaccineReminders(animals, healthRecords, scheduledActivities),
     ].sort((a, b) => {
       const p: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
       if (p[a.priority] !== p[b.priority]) return p[a.priority] - p[b.priority];
       return a.daysUntil - b.daysUntil;
     }),
-    [animals, healthRecords, healthRules],
+    [animals, healthRecords, healthRules, scheduledActivities],
   );
 
   const authorizedProfessionals = useMemo(
@@ -262,8 +290,26 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
       source: 'calendario_oficial' as const,
     }));
 
+    const activeVaccineActivities = scheduledActivities.filter(
+      (activity) =>
+        activity.category === 'vacinacao' &&
+        activity.status !== 'realizada' &&
+        activity.status !== 'cancelada',
+    );
     const nextDoseCommitments = healthRecords
-      .filter(isVaccineFollowUpRecord)
+      .filter((record) => {
+        if (!isVaccineFollowUpRecord(record)) return false;
+        const recordName = (record.productName || record.vaccineName || record.title || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        return !activeVaccineActivities.some((activity) => {
+          if (activity.animalId !== record.animalId || activity.scheduledDate !== record.nextDoseDate) return false;
+          const activityName = activity.title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+          return recordName && activityName &&
+            (activityName.includes(recordName) || recordName.includes(activityName));
+        });
+      })
       .map((record) => ({
         id: `next-dose-${record.id}`,
         date: record.nextDoseDate as string,
@@ -273,10 +319,26 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
         source: 'proxima_dose' as const,
       }));
 
-    return [...scheduledVaccines, ...nextDoseCommitments].sort(
+    const plannedVaccineActivities = activeVaccineActivities.flatMap((activity) => {
+      const scheduledDate = parseCalendarDate(activity.scheduledDate);
+      const todayDate = parseCalendarDate(todayCalendarDate());
+      const animal = animalMap.get(activity.animalId);
+      if (!scheduledDate || !todayDate || !animal) return [];
+      const daysUntil = Math.round((scheduledDate.getTime() - todayDate.getTime()) / (24 * 60 * 60 * 1000));
+      return [{
+        id: `schedule-${activity.id}`,
+        date: activity.scheduledDate,
+        title: activity.title,
+        animalTag: animal.tag,
+        status: daysUntil < 0 ? 'atrasado' as const : daysUntil === 0 ? 'hoje' as const : 'agendado' as const,
+        source: 'cronograma' as const,
+      }];
+    });
+
+    return [...scheduledVaccines, ...nextDoseCommitments, ...plannedVaccineActivities].sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
     );
-  }, [animalMap, healthRecords, vaccineReminders]);
+  }, [animalMap, healthRecords, scheduledActivities, vaccineReminders]);
 
   const commitmentsByDate = useMemo(() => {
     const grouped = new Map<string, CalendarCommitment[]>();
@@ -301,8 +363,16 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
 
   const monthCommitments = useMemo(
     () =>
-      calendarCommitments.filter((commitment) => isSameMonth(new Date(commitment.date), displayMonth)),
+      calendarCommitments.filter((commitment) => isCalendarDateInMonth(commitment.date, displayMonth)),
     [calendarCommitments, displayMonth],
+  );
+
+  const alertWindowCommitments = useMemo(
+    () => calendarCommitments.filter((commitment) => {
+      const days = getDaysFromToday(commitment.date);
+      return days !== null && days >= -2 && days <= 2;
+    }),
+    [calendarCommitments],
   );
 
   const selectedDayCommitments = commitmentsByDate.get(selectedDateKey) ?? [];
@@ -313,7 +383,7 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
     setDisplayMonth(monthStart);
 
     const firstCommitmentOfMonth = calendarCommitments.find((commitment) =>
-      isSameMonth(new Date(commitment.date), monthStart),
+      isCalendarDateInMonth(commitment.date, monthStart),
     );
 
     setSelectedDateKey(
@@ -731,13 +801,19 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
 
             <div className="flex flex-wrap gap-2 text-xs font-bold uppercase tracking-[0.08em]">
               <span className="rounded-full border border-red-200 bg-red-100 px-3 py-1 text-red-700">
-                Atrasados: {calendarCommitments.filter((item) => item.status === 'atrasado').length}
+                Atrasados (até 2 dias): {alertWindowCommitments.filter((item) => {
+                  const days = getDaysFromToday(item.date);
+                  return days !== null && days < 0;
+                }).length}
               </span>
               <span className="rounded-full border border-amber-200 bg-amber-100 px-3 py-1 text-amber-700">
-                Hoje: {calendarCommitments.filter((item) => item.status === 'hoje').length}
+                Hoje: {alertWindowCommitments.filter((item) => getDaysFromToday(item.date) === 0).length}
               </span>
               <span className="rounded-full border border-blue-200 bg-blue-100 px-3 py-1 text-blue-700">
-                Próximos: {calendarCommitments.filter((item) => item.status === 'proximo').length}
+                Próximos (2 dias): {alertWindowCommitments.filter((item) => {
+                  const days = getDaysFromToday(item.date);
+                  return days !== null && days > 0;
+                }).length}
               </span>
             </div>
           </div>
@@ -859,7 +935,11 @@ export const SaudeSection: React.FC<SaudeSectionProps> = ({
                             {commitment.status}
                           </span>
                           <span className="rounded-full border border-gray-200 bg-white px-3 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-gray-600">
-                            {commitment.source === 'proxima_dose' ? 'Próxima dose' : 'Calendário oficial'}
+                            {commitment.source === 'proxima_dose'
+                              ? 'Próxima dose'
+                              : commitment.source === 'cronograma'
+                                ? 'Cronograma'
+                                : 'Calendário oficial'}
                           </span>
                         </div>
                       </div>

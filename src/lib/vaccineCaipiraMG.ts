@@ -8,6 +8,7 @@ import {
   ScheduledVaccineReminder,
   TakeTestReminder,
   VermifugacaoReminder,
+  ScheduledActivity,
   VaccineApplicationMethod,
 } from '@/types';
 import { getBirdAgeInDays } from './manejo';
@@ -252,18 +253,121 @@ export function addDaysToDate(dateStr: string, days: number): string {
   return `${y}-${m}-${day}`;
 }
 
+function calendarDayNumber(value: string | Date): number | null {
+  const date = value instanceof Date ? value : null;
+  const match = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value) : null;
+  const year = match ? Number(match[1]) : date?.getFullYear();
+  const month = match ? Number(match[2]) : date ? date.getMonth() + 1 : null;
+  const day = match ? Number(match[3]) : date ? date.getDate() : null;
+  if (!year || !month || !day) return null;
+  const utcDay = Date.UTC(year, month - 1, day);
+  const parsed = new Date(utcDay);
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) return null;
+  return Math.floor(utcDay / DAY_IN_MS);
+}
+
 function daysUntilDate(targetDate: string): number {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(targetDate);
-  let target: Date;
-  if (match) {
-    target = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
-  } else {
-    target = new Date(targetDate);
-  }
-  if (Number.isNaN(target.getTime())) return Number.POSITIVE_INFINITY;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Math.round((target.getTime() - today.getTime()) / DAY_IN_MS);
+  const targetDay = calendarDayNumber(targetDate);
+  const todayDay = calendarDayNumber(new Date());
+  if (targetDay === null || todayDay === null) return Number.POSITIVE_INFINITY;
+  return targetDay - todayDay;
+}
+
+function rulesForAnimal(animal: AnimalRecord, rules: CaipiraHealthRules): CaipiraHealthRules {
+  const hasPastureAccess = ['caipira', 'pastagem', 'misto'].includes(animal.creationSystem ?? '');
+  return {
+    ...rules,
+    boubaAnticipada: hasPastureAccess,
+    coccidioseIncubatorio: hasPastureAccess,
+    vermifugacaoIntervaloMeses: hasPastureAccess ? 3 : 4,
+    takeTestObrigatorio: hasPastureAccess,
+    biosseguridadePiqueteDrenagem: hasPastureAccess,
+  };
+}
+
+function normalizeVaccineName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function isVaccineRecord(record: HealthRecord): boolean {
+  return record.procedureType === 'vacina' ||
+    (record.procedureType === 'tratamento' && record.treatmentType === 'vacina');
+}
+
+function activityMatchesVaccines(
+  activity: ScheduledActivity,
+  animalId: string,
+  vaccineNames: string[],
+): boolean {
+  if (
+    activity.animalId !== animalId ||
+    activity.category !== 'vacinacao' ||
+    activity.status === 'realizada' ||
+    activity.status === 'cancelada'
+  ) return false;
+  const activityTitle = normalizeVaccineName(activity.title);
+  if (!activityTitle) return false;
+  return vaccineNames.some((name) => {
+    const vaccineName = normalizeVaccineName(name);
+    return vaccineName && (activityTitle.includes(vaccineName) || vaccineName.includes(activityTitle));
+  });
+}
+
+function vaccineWasAppliedAfter(
+  animalId: string,
+  vaccineName: string,
+  scheduledDate: string,
+  healthRecords: HealthRecord[],
+): boolean {
+  const normalizedName = normalizeVaccineName(vaccineName);
+  return healthRecords.some((record) => {
+    if (record.animalId !== animalId || !isVaccineRecord(record)) return false;
+    if (record.occurredAt.slice(0, 10) < scheduledDate) return false;
+    const recordName = normalizeVaccineName(record.productName || record.vaccineName || record.title || '');
+    return normalizedName && recordName &&
+      (recordName.includes(normalizedName) || normalizedName.includes(recordName));
+  });
+}
+
+function vaccineWasAppliedAfterRecord(source: HealthRecord, healthRecords: HealthRecord[]): boolean {
+  const sourceName = normalizeVaccineName(source.productName || source.vaccineName || source.title || '');
+  if (!sourceName) return false;
+  return healthRecords.some((record) => {
+    if (record.id === source.id || record.animalId !== source.animalId || !isVaccineRecord(record)) return false;
+    if (record.createdAt < source.createdAt) return false;
+    const recordName = normalizeVaccineName(record.productName || record.vaccineName || record.title || '');
+    return recordName && (recordName.includes(sourceName) || sourceName.includes(recordName));
+  });
+}
+
+function vaccineWasAppliedForActivity(
+  activity: ScheduledActivity,
+  healthRecords: HealthRecord[],
+): boolean {
+  if (vaccineWasAppliedAfter(
+    activity.animalId,
+    activity.title,
+    activity.scheduledDate,
+    healthRecords,
+  )) return true;
+  const activityName = normalizeVaccineName(activity.title);
+  return healthRecords.some((record) => {
+    if (record.animalId !== activity.animalId || !isVaccineRecord(record)) return false;
+    if (record.createdAt < activity.createdAt) return false;
+    const recordName = normalizeVaccineName(record.productName || record.vaccineName || record.title || '');
+    return activityName && recordName &&
+      (recordName.includes(activityName) || activityName.includes(recordName));
+  });
 }
 
 function isVaccineAlreadyApplied(
@@ -312,6 +416,7 @@ export function generateVaccineReminders(
   animals: AnimalRecord[],
   healthRecords: HealthRecord[],
   rules: CaipiraHealthRules,
+  scheduledActivities: ScheduledActivity[] = [],
 ): ScheduledVaccineReminder[] {
   const reminders: ScheduledVaccineReminder[] = [];
   const today = new Date();
@@ -321,11 +426,15 @@ export function generateVaccineReminders(
     .filter((a) => a.status === 'ativo' || a.status === 'quarentena')
     .forEach((animal) => {
       const ageDays = getBirdAgeInDays(animal.birthDate);
+      const animalRules = rulesForAnimal(animal, rules);
 
       VACCINE_SCHEDULE_CAIPIRA_MG.forEach((entry) => {
-        if (entry.id === 'vac-day1-lti-terras-altas' && !rules.ltiRecombinanteObrigatorio) return;
+        if (entry.id === 'vac-day1-lti-terras-altas' && !animalRules.ltiRecombinanteObrigatorio) return;
+        if (!entry.isObligatory && entry.id !== 'vac-day1-lti-terras-altas') return;
 
         if (isVaccineAlreadyApplied(animal.id, entry, healthRecords)) return;
+        if (scheduledActivities.some((activity) => activityMatchesVaccines(activity, animal.id, entry.vaccines))) return;
+        const pastureCritical = entry.pastureCritical && animalRules.boubaAnticipada;
 
         const scheduledDate = addDaysToDate(animal.birthDate, entry.targetAgeDays);
         const daysUntil = daysUntilDate(scheduledDate);
@@ -335,19 +444,19 @@ export function generateVaccineReminders(
 
         if (daysUntil < 0) {
           status = 'atrasado';
-          priority = entry.pastureCritical ? 'urgent' : 'high';
+          priority = pastureCritical ? 'urgent' : 'high';
         } else if (daysUntil === 0) {
           status = 'hoje';
-          priority = entry.pastureCritical ? 'urgent' : 'high';
+          priority = pastureCritical ? 'urgent' : 'high';
         } else if (daysUntil <= 3) {
           status = 'proximo';
-          priority = entry.pastureCritical ? 'high' : 'medium';
+          priority = pastureCritical ? 'high' : 'medium';
         } else if (daysUntil <= 14) {
           status = 'proximo';
           priority = 'medium';
         } else if (ageDays > entry.ageMaxDays + 30) {
           status = 'atrasado';
-          priority = entry.pastureCritical ? 'urgent' : 'high';
+          priority = pastureCritical ? 'urgent' : 'high';
         }
 
         if (daysUntil > 45 && status === 'pendente') return;
@@ -365,7 +474,7 @@ export function generateVaccineReminders(
           currentAgeDays: ageDays,
           daysUntil,
           status,
-          pastureCritical: entry.pastureCritical,
+          pastureCritical,
           category: entry.category,
           notes: entry.notes,
           adjustmentNote: entry.adjustmentForCaipira,
@@ -384,6 +493,7 @@ export function generateVaccineReminders(
 export function generateAdultVaccineReminders(
   animals: AnimalRecord[],
   healthRecords: HealthRecord[],
+  scheduledActivities: ScheduledActivity[] = [],
 ): ScheduledVaccineReminder[] {
   const reminders: ScheduledVaccineReminder[] = [];
   const today = new Date();
@@ -396,6 +506,9 @@ export function generateAdultVaccineReminders(
     })
     .forEach((animal) => {
       const ageDays = getBirdAgeInDays(animal.birthDate);
+      if (scheduledActivities.some((activity) =>
+        activityMatchesVaccines(activity, animal.id, ['Newcastle', 'Bronquite Infecciosa'])
+      )) return;
       const lastAdultRecord = [...healthRecords]
         .filter((r) => {
           if (r.animalId !== animal.id) return false;
@@ -910,6 +1023,11 @@ export interface UnifiedHealthAlert {
   animalTag?: string;
   healthRecordId?: string;
   actionLabel?: string;
+  vaccineName?: string;
+  vaccineDose?: string;
+  applicationMethod?: VaccineApplicationMethod;
+  scheduleEntryId?: string;
+  scheduledActivityId?: string;
 }
 
 export function aggregateUnifiedHealthAlerts(params: {
@@ -918,13 +1036,15 @@ export function aggregateUnifiedHealthAlerts(params: {
   rules: CaipiraHealthRules;
   includeSources?: UnifiedHealthAlertSource[];
   maxDaysWindow?: number;
+  scheduledActivities?: ScheduledActivity[];
 }): UnifiedHealthAlert[] {
   const {
     animals,
     healthRecords,
     rules,
     includeSources,
-    maxDaysWindow = 45,
+    maxDaysWindow = 2,
+    scheduledActivities = [],
   } = params;
   const sources = includeSources ?? [
     'next_dose',
@@ -943,7 +1063,15 @@ export function aggregateUnifiedHealthAlerts(params: {
       .filter((r) => r.nextDoseDate)
       .forEach((record) => {
         const daysLeft = daysUntilDate(record.nextDoseDate!);
-        if (daysLeft > maxDaysWindow) return;
+        if (daysLeft < -maxDaysWindow || daysLeft > maxDaysWindow) return;
+        const vaccineRecord = isVaccineRecord(record);
+        const vaccineName = record.productName || record.vaccineName || record.title || 'Dose programada';
+        if (
+          vaccineRecord &&
+          (scheduledActivities.some((activity) =>
+            activityMatchesVaccines(activity, record.animalId, [vaccineName])
+          ) || vaccineWasAppliedAfterRecord(record, healthRecords))
+        ) return;
         const animal = animalMap.get(record.animalId);
         let priority: UnifiedHealthAlert['priority'] = 'low';
         let title = '';
@@ -951,11 +1079,11 @@ export function aggregateUnifiedHealthAlerts(params: {
         if (daysLeft < 0) {
           priority = 'urgent';
           title = `[ATRASADO] ${Math.abs(daysLeft)}d — ${record.productName || 'Dose programada'}`;
-          description = `Próxima dose em atraso para ${animal?.tag || 'lote'}. Aplicar imediatamente.`;
+          description = `Data prevista ultrapassada para ${animal?.tag || 'lote'}. Confira o registro e a orientação do responsável técnico.`;
         } else if (daysLeft === 0) {
           priority = 'urgent';
           title = `[HOJE] ${record.productName || 'Dose programada'}`;
-          description = `Aplicar dose hoje para ${animal?.tag || 'lote'}.`;
+          description = `Data prevista para hoje para ${animal?.tag || 'lote'}. Confirme a conduta com o responsável técnico.`;
         } else if (daysLeft <= 3) {
           priority = 'high';
           title = `Próxima dose em ${daysLeft}d`;
@@ -981,6 +1109,12 @@ export function aggregateUnifiedHealthAlerts(params: {
             animalTag: animal?.tag,
             healthRecordId: record.id,
             actionLabel: 'Aplicar dose',
+            ...(vaccineRecord ? {
+              vaccineName,
+              applicationMethod: Object.prototype.hasOwnProperty.call(APPLICATION_METHOD_LABELS, record.applicationMethod)
+                ? record.applicationMethod as VaccineApplicationMethod
+                : undefined,
+            } : {}),
           });
         }
       });
@@ -992,7 +1126,7 @@ export function aggregateUnifiedHealthAlerts(params: {
       .filter((r) => r.procedureType === 'consulta' && r.returnDate)
       .forEach((record) => {
         const daysLeft = daysUntilDate(record.returnDate!);
-        if (daysLeft > maxDaysWindow) return;
+        if (daysLeft < -maxDaysWindow || daysLeft > maxDaysWindow) return;
         const animal = animalMap.get(record.animalId);
         let priority: UnifiedHealthAlert['priority'] = 'low';
         let title = '';
@@ -1029,10 +1163,15 @@ export function aggregateUnifiedHealthAlerts(params: {
 
   // 3. Vacinas programadas do calendário caipira
   if (sources.includes('vaccine_schedule')) {
-    const vac = generateVaccineReminders(animals, healthRecords, rules);
-    const adult = generateAdultVaccineReminders(animals, healthRecords);
-    [...vac, ...adult]
-      .filter((v) => v.daysUntil <= maxDaysWindow)
+    const reminders = animals.flatMap((animal) => {
+      const localRules = rulesForAnimal(animal, rules);
+      return [
+        ...generateVaccineReminders([animal], healthRecords, localRules, scheduledActivities),
+        ...generateAdultVaccineReminders([animal], healthRecords, scheduledActivities),
+      ];
+    });
+    reminders
+      .filter((v) => v.daysUntil >= -maxDaysWindow && v.daysUntil <= maxDaysWindow)
       .forEach((v) => {
         const pMap: Record<string, UnifiedHealthAlert['priority']> = {
           urgent: 'urgent',
@@ -1040,10 +1179,24 @@ export function aggregateUnifiedHealthAlerts(params: {
           medium: 'medium',
           low: 'low',
         };
+        const vaccineName = normalizeVaccineName(v.vaccines.join(' '));
+        const hasMatchingDoseAlert = alerts.some((alert) => {
+          if (
+            alert.source !== 'next_dose' ||
+            alert.animalId !== v.animalId ||
+            alert.scheduledDate !== v.scheduledDate ||
+            !alert.vaccineName
+          ) return false;
+          const doseName = normalizeVaccineName(alert.vaccineName);
+          return vaccineName && doseName &&
+            (vaccineName.includes(doseName) || doseName.includes(vaccineName));
+        });
+        if (hasMatchingDoseAlert) return;
         let title = '';
         if (v.status === 'atrasado') title = `[ATRASADO] Vacina: ${v.vaccines.join(' + ')} (${v.animalTag})`;
         else if (v.status === 'hoje') title = `[HOJE] Vacina: ${v.vaccines.join(' + ')} (${v.animalTag})`;
         else title = `Vacina em ${v.daysUntil}d: ${v.vaccines.join(' + ')} (${v.animalTag})`;
+        const entry = VACCINE_SCHEDULE_CAIPIRA_MG.find((item) => item.id === v.scheduleEntryId);
         alerts.push({
           id: `unified-vac-${v.id}`,
           source: 'vaccine_schedule',
@@ -1056,14 +1209,46 @@ export function aggregateUnifiedHealthAlerts(params: {
           animalId: v.animalId,
           animalTag: v.animalTag,
           actionLabel: 'Registrar vacina',
+          vaccineName: v.vaccines.join(' + '),
+          vaccineDose: entry ? DOSE_LABELS[entry.dose] : DOSE_LABELS.reforco_adulto,
+          applicationMethod: v.applicationMethod,
+          scheduleEntryId: entry?.id,
+        });
+      });
+
+    scheduledActivities
+      .filter((activity) =>
+        activity.category === 'vacinacao' &&
+        activity.status !== 'realizada' &&
+        activity.status !== 'cancelada' &&
+        daysUntilDate(activity.scheduledDate) >= -maxDaysWindow &&
+        daysUntilDate(activity.scheduledDate) <= maxDaysWindow
+      )
+      .forEach((activity) => {
+        const animal = animalMap.get(activity.animalId);
+        if (!animal || vaccineWasAppliedForActivity(activity, healthRecords)) return;
+        alerts.push({
+          id: `unified-scheduled-vac-${activity.id}`,
+          source: 'vaccine_schedule',
+          title: `Vacina programada: ${activity.title} (${animal.tag})`,
+          description: activity.description || 'Atividade de vacinação programada pelo usuário.',
+          scheduledDate: activity.scheduledDate,
+          priority: 'high',
+          animalId: activity.animalId,
+          animalTag: animal.tag,
+          vaccineName: activity.title,
+          scheduledActivityId: activity.id,
+          actionLabel: 'Registrar vacina',
         });
       });
   }
 
   // 4. Teste Take (Bouba)
-  if (sources.includes('take_test') && rules.takeTestObrigatorio) {
-    generateTakeTestReminders(animals, healthRecords, rules)
-      .filter((t) => t.daysUntil <= 60)
+  if (sources.includes('take_test')) {
+    animals.flatMap((animal) =>
+      generateTakeTestReminders([animal], healthRecords, rulesForAnimal(animal, rules))
+    )
+      .filter((t) => t.daysUntil >= -maxDaysWindow && t.daysUntil <= maxDaysWindow)
       .forEach((t) => {
         const priority: UnifiedHealthAlert['priority'] =
           t.status === 'atrasado' ? 'high' : t.status === 'hoje' ? 'high' : 'medium';
@@ -1076,7 +1261,7 @@ export function aggregateUnifiedHealthAlerts(params: {
           source: 'take_test',
           title,
           description:
-            '7 dias após Bouba na asa: verificar nódulo/crostinha em 10% das aves. Se ausente → revacinar.',
+            'Verificar a amostra prevista no protocolo e confirmar a conduta com o responsável técnico.',
           scheduledDate: t.testDate,
           priority,
           animalId: t.animalId,
@@ -1088,8 +1273,10 @@ export function aggregateUnifiedHealthAlerts(params: {
 
   // 5. Vermifugação
   if (sources.includes('vermifugacao')) {
-    generateVermifugacaoReminders(animals, healthRecords, rules)
-      .filter((v) => v.daysUntil <= 60)
+    animals.flatMap((animal) =>
+      generateVermifugacaoReminders([animal], healthRecords, rulesForAnimal(animal, rules))
+    )
+      .filter((v) => v.daysUntil >= -maxDaysWindow && v.daysUntil <= maxDaysWindow)
       .forEach((v) => {
         const priority: UnifiedHealthAlert['priority'] =
           v.status === 'atrasado' ? 'high' : v.status === 'hoje' ? 'high' : 'medium';
@@ -1106,24 +1293,35 @@ export function aggregateUnifiedHealthAlerts(params: {
           priority,
           animalId: v.animalId,
           animalTag: v.animalTag,
-          actionLabel: 'Aplicar vermífugo',
+          actionLabel: 'Conferir orientação técnica',
         });
       });
   }
 
   // 6. Validação de protocolo (erros críticos)
   if (sources.includes('protocol_validation')) {
-    validateHealthConsistency(animals, healthRecords, rules)
+    animals.flatMap((animal) =>
+      validateHealthConsistency([animal], healthRecords, rulesForAnimal(animal, rules))
+    )
       .filter((i) => i.severity !== 'info')
       .forEach((issue) => {
+        if (
+          issue.code === 'BOUBA_FORTE_MISSING_IN_PASTURE' ||
+          issue.code === 'NEXT_DOSE_LONG_OVERDUE'
+        ) return;
         const priority: UnifiedHealthAlert['priority'] =
           issue.severity === 'error' ? 'urgent' : 'high';
+        const linkedRecord = healthRecords.find((record) => record.id === issue.healthRecordId);
+        const now = new Date();
+        const todayDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         alerts.push({
           id: `unified-val-${issue.id}`,
           source: 'protocol_validation',
           title: issue.title,
           description: issue.detail,
-          scheduledDate: new Date().toISOString().slice(0, 10),
+          scheduledDate: issue.code === 'RECORD_FUTURE_DATE'
+            ? todayDate
+            : linkedRecord?.occurredAt.slice(0, 10) || todayDate,
           priority,
           animalId: issue.animalId,
           animalTag: issue.animalTag,
@@ -1134,7 +1332,10 @@ export function aggregateUnifiedHealthAlerts(params: {
   }
 
   const pOrder: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
-  return alerts.sort((a, b) => {
+  return alerts.filter((alert) => {
+    const daysLeft = daysUntilDate(alert.scheduledDate);
+    return daysLeft >= -maxDaysWindow && daysLeft <= maxDaysWindow;
+  }).sort((a, b) => {
     if (pOrder[a.priority] !== pOrder[b.priority]) return pOrder[a.priority] - pOrder[b.priority];
     return (
       new Date(a.scheduledDate).getTime() - new Date(b.scheduledDate).getTime()

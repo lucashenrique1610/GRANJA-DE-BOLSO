@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import type { AnimalRecord, HealthRecord } from '@/types';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AnimalRecord, HealthRecord, ScheduledActivity } from '@/types';
 import {
+  aggregateUnifiedHealthAlerts,
   buildCaipiraHealthRules,
   determineLTIRegionMG,
   generateVaccineReminders,
@@ -25,6 +26,7 @@ function createAnimal(partial: Partial<AnimalRecord> & { birthDate: string }): A
     totalPurchasePrice: partial.totalPurchasePrice ?? 1000,
     averageWeightKg: partial.averageWeightKg ?? 1.8,
     birthDate: partial.birthDate,
+    creationSystem: partial.creationSystem,
     status: partial.status ?? 'ativo',
     notes: partial.notes ?? '',
     createdAt: partial.createdAt ?? '2026-01-01T00:00:00.000Z',
@@ -32,6 +34,10 @@ function createAnimal(partial: Partial<AnimalRecord> & { birthDate: string }): A
 }
 
 describe('vaccineCaipiraMG', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   describe('determineLTIRegionMG', () => {
     it('retorna terras_altas_mantiqueira para Itamonte/MG', () => {
       expect(determineLTIRegionMG('Itamonte', 'MG')).toBe('terras_altas_mantiqueira');
@@ -160,14 +166,125 @@ describe('vaccineCaipiraMG', () => {
       expect(rems.some((r) => r.scheduleEntryId === 'vac-day1-marek-bouba-cocc')).toBe(false);
     });
 
-    it('marca vacinas atrasadas como status=atrasado priority=urgent para critico pasto', () => {
+    it('não transforma uma recomendação opcional em alerta obrigatório', () => {
+      const animal = createAnimal({ birthDate: '2026-01-01', creationSystem: 'pastagem' });
+      const rules = buildCaipiraHealthRules({ isPastureAccess: true });
+      const reminders = generateVaccineReminders([animal], [], rules);
+      expect(reminders.some((item) => item.scheduleEntryId === 'vac-day1-coccidiose-opt')).toBe(false);
+    });
+
+    it('só eleva a prioridade de pasto para lotes configurados com acesso a pastagem', () => {
       const birth = '2025-01-01';
-      const animal = createAnimal({ id: 'a1', birthDate: birth });
+      const animal = createAnimal({ id: 'a1', birthDate: birth, creationSystem: 'pastagem' });
       const rules = buildCaipiraHealthRules({ isPastureAccess: true });
       const rems = generateVaccineReminders([animal], [], rules);
       const boubaForte = rems.find((r) => r.scheduleEntryId === 'vac-day21-bouba-forte');
       expect(boubaForte!.status).toBe('atrasado');
       expect(boubaForte!.priority).toBe('urgent');
+
+      const intensiveAnimal = createAnimal({ id: 'a2', birthDate: birth, creationSystem: 'intensivo' });
+      const intensiveReminders = generateVaccineReminders([intensiveAnimal], [], rules);
+      expect(intensiveReminders.find((r) => r.scheduleEntryId === 'vac-day21-bouba-forte')?.priority).toBe('high');
+    });
+  });
+
+  describe('aggregateUnifiedHealthAlerts', () => {
+    it('inclui apenas datas entre dois dias atrás e dois dias à frente', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 0, 10, 12));
+      const makeDose = (id: string, nextDoseDate: string): HealthRecord => ({
+        id,
+        occurredAt: '2026-01-01T12:00:00.000Z',
+        procedureType: 'tratamento',
+        animalId: 'animal-1',
+        title: 'Dose programada',
+        productName: 'Medicamento',
+        treatmentType: 'medicamento',
+        nextDoseDate,
+        notes: '',
+        createdAt: '2026-01-01T12:00:00.000Z',
+      });
+      const alerts = aggregateUnifiedHealthAlerts({
+        animals: [],
+        healthRecords: [
+          makeDose('past-2', '2026-01-08'),
+          makeDose('past-3', '2026-01-07'),
+          makeDose('today', '2026-01-10'),
+          makeDose('future-2', '2026-01-12'),
+          makeDose('future-3', '2026-01-13'),
+        ],
+        rules: buildCaipiraHealthRules({ isPastureAccess: false }),
+        includeSources: ['next_dose'],
+      });
+      expect(alerts.map((alert) => alert.id)).toEqual([
+        'unified-dose-past-2',
+        'unified-dose-today',
+        'unified-dose-future-2',
+      ]);
+    });
+
+    it('substitui o lembrete original por uma vacina reagendada no Cronograma', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 0, 9, 12));
+      const animal = createAnimal({
+        id: 'animal-1',
+        birthDate: '2026-01-01',
+        creationSystem: 'intensivo',
+      });
+      const plannedActivity: ScheduledActivity = {
+        id: 'planned-vaccine',
+        animalId: animal.id,
+        title: 'Newcastle + Bronquite Infecciosa (1ª dose)',
+        description: 'Data escolhida pelo usuário.',
+        category: 'vacinacao',
+        scheduledDate: '2026-01-11',
+        scheduledAgeDays: 10,
+        priority: 'alta',
+        status: 'pendente',
+        notes: '',
+        createdAt: '2026-01-09T12:00:00.000Z',
+        updatedAt: '2026-01-09T12:00:00.000Z',
+      };
+      const alerts = aggregateUnifiedHealthAlerts({
+        animals: [animal],
+        healthRecords: [],
+        rules: buildCaipiraHealthRules({ isPastureAccess: false }),
+        scheduledActivities: [plannedActivity],
+      });
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].id).toBe('unified-scheduled-vac-planned-vaccine');
+      expect(alerts[0].scheduledDate).toBe('2026-01-11');
+    });
+
+    it('não duplica a mesma vacinação entre o calendário e a próxima dose', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 0, 9, 12));
+      const animal = createAnimal({
+        id: 'animal-1',
+        birthDate: '2026-01-01',
+        creationSystem: 'intensivo',
+      });
+      const healthRecord: HealthRecord = {
+        id: 'vaccine-record',
+        occurredAt: '2026-01-01T12:00:00.000Z',
+        procedureType: 'tratamento',
+        animalId: animal.id,
+        title: 'Vacinação Newcastle',
+        productName: 'Newcastle + Bronquite Infecciosa',
+        treatmentType: 'vacina',
+        nextDoseDate: '2026-01-09',
+        notes: 'Registro da dose anterior.',
+        createdAt: '2026-01-01T12:00:00.000Z',
+      };
+      const alerts = aggregateUnifiedHealthAlerts({
+        animals: [animal],
+        healthRecords: [healthRecord],
+        rules: buildCaipiraHealthRules({ isPastureAccess: false }),
+      });
+      expect(alerts.filter((alert) =>
+        alert.source === 'next_dose' || alert.source === 'vaccine_schedule'
+      )).toHaveLength(1);
+      expect(alerts[0].source).toBe('next_dose');
     });
   });
 

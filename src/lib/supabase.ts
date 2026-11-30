@@ -7,6 +7,7 @@ import {
   BackupRecord,
   BackupSnapshot,
   ClientRecord,
+  CommercialFeedNutritionalTable,
   GalpaoRecord,
   HealthProfessionalRecord,
   HealthRecord,
@@ -223,6 +224,10 @@ interface SupabasePurchaseRow {
   payment_status: string;
   notes: string;
   feed_classification: string;
+  feed_bag_weight_kg?: number | null;
+  feed_quantity_kg?: number | null;
+  feed_remaining_kg?: number | null;
+  feed_nutritional_table?: CommercialFeedNutritionalTable | null;
   veterinary_purpose: string;
   expiration_date: string | null;
   service_type: string;
@@ -343,6 +348,7 @@ interface SupabaseManejoRow {
   ovos_danificados: number;
   racao_kg: number;
   formulation_id?: string;
+  purchased_feed_purchase_id?: string | null;
   porta_aberta: boolean;
   peso_medio_ovos: number;
   tamanho_ovos: string;
@@ -547,6 +553,14 @@ function mapPurchaseRow(row: SupabasePurchaseRow): PurchaseRecord {
     paymentStatus: row.payment_status as PurchaseRecord['paymentStatus'],
     notes: row.notes,
     feedClassification: row.feed_classification,
+    feedBagWeightKg: row.feed_bag_weight_kg == null ? undefined : Number(row.feed_bag_weight_kg),
+    feedQuantityKg: row.feed_quantity_kg == null ? undefined : Number(row.feed_quantity_kg),
+    feedRemainingKg: row.feed_remaining_kg == null
+      ? row.feed_quantity_kg == null
+        ? undefined
+        : Number(row.feed_quantity_kg)
+      : Number(row.feed_remaining_kg),
+    feedNutritionalTable: row.feed_nutritional_table ?? undefined,
     veterinaryPurpose: row.veterinary_purpose,
     expirationDate: row.expiration_date ?? '',
     serviceType: row.service_type,
@@ -672,6 +686,7 @@ function mapManejoRow(row: SupabaseManejoRow): ManejoRecord {
     ovosDanificados: Number(row.ovos_danificados ?? 0),
     racaoKg: Number(row.racao_kg ?? 0),
     formulationId: row.formulation_id,
+    purchasedFeedPurchaseId: row.purchased_feed_purchase_id ?? undefined,
     portaAberta: Boolean(row.porta_aberta),
     pesoMedioOvos: Number(row.peso_medio_ovos ?? 0),
     tamanhoOvos: row.tamanho_ovos,
@@ -853,6 +868,7 @@ function normalizeBackupSnapshot(snapshot: BackupSnapshot): BackupSnapshot {
     animals: Array.isArray(snapshot?.animals) ? snapshot.animals : [],
     clients: Array.isArray(snapshot?.clients) ? snapshot.clients : [],
     suppliers: Array.isArray(snapshot?.suppliers) ? snapshot.suppliers : [],
+    purchases: Array.isArray(snapshot?.purchases) ? snapshot.purchases : [],
     galpoes: migratedGalpoes,
     healthProfessionals: Array.isArray(snapshot?.healthProfessionals) ? snapshot.healthProfessionals : [],
     healthRecords: Array.isArray(snapshot?.healthRecords) ? snapshot.healthRecords : [],
@@ -871,6 +887,7 @@ const BACKUP_COLLECTION_KEYS = [
   'animals',
   'clients',
   'suppliers',
+  'purchases',
   'galpoes',
   'healthProfessionals',
   'healthRecords',
@@ -902,6 +919,14 @@ function validateBackupSnapshot(snapshot: BackupSnapshot): BackupSnapshot {
   }
 
   const normalized = normalizeBackupSnapshot(snapshot);
+  const purchaseIds = new Set(normalized.purchases.map((record) => record.id));
+  if (
+    normalized.manejoRecords.some(
+      (record) => record.purchasedFeedPurchaseId && !purchaseIds.has(record.purchasedFeedPurchaseId),
+    )
+  ) {
+    throw new Error('Arquivo de backup inválido. Um registro de manejo referencia uma compra de ração ausente.');
+  }
 
   if (!normalized.personal.email.trim()) {
     throw new Error('Arquivo de backup inválido. Email do proprietário não foi encontrado.');
@@ -988,6 +1013,14 @@ function requireSupabase() {
     throw new Error('Supabase não está configurado. Configure VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.');
   }
   return supabase;
+}
+
+function isMissingColumnError(error: { code?: string; message?: string }) {
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    /could not find.*column|column .* does not exist/i.test(error.message ?? '')
+  );
 }
 
 export function setBillingAccessState(nextState: { allowed: boolean; reason?: string }) {
@@ -1961,6 +1994,16 @@ export async function listMyPurchases() {
 export async function upsertMyPurchase(record: PurchaseRecord) {
   const sb = requireSupabase();
   const { userId, granjaId } = await getAuthenticatedUserAndGranja();
+  const { error: feedColumnsError } = await sb
+    .from('compras')
+    .select('feed_bag_weight_kg,feed_quantity_kg,feed_remaining_kg,feed_nutritional_table')
+    .limit(1);
+  if (feedColumnsError && !isMissingColumnError(feedColumnsError)) throw feedColumnsError;
+  if (feedColumnsError && !isMissingColumnError(feedColumnsError)) throw feedColumnsError;
+  if (feedColumnsError && record.category === 'racao') {
+    throw new Error('Aplique a migração de estoque de ração comprada antes de salvar essa compra.');
+  }
+
   const payload = {
     id: record.id,
     user_id: userId,
@@ -1983,6 +2026,15 @@ export async function upsertMyPurchase(record: PurchaseRecord) {
     service_type: record.serviceType,
     operational_area: record.operationalArea,
   };
+
+  if (!feedColumnsError) {
+    Object.assign(payload, {
+      feed_bag_weight_kg: record.feedBagWeightKg ?? null,
+      feed_quantity_kg: record.feedQuantityKg ?? null,
+      feed_remaining_kg: record.feedRemainingKg ?? null,
+      feed_nutritional_table: record.feedNutritionalTable ?? null,
+    });
+  }
 
   const { data, error } = await sb.from('compras').upsert(payload).select('*').single();
   if (error) throw error;
@@ -2280,12 +2332,33 @@ export async function upsertMyManejoRecord(record: ManejoRecord) {
     updated_at: new Date().toISOString(),
   };
 
-  try {
-    const { error: testError } = await sb.from('manejo_registros').select('formulation_id').limit(1);
-    if (!testError) {
-      payload.formulation_id = record.formulationId;
+  const { error: formulationColumnError } = await sb
+    .from('manejo_registros')
+    .select('formulation_id')
+    .limit(1);
+  if (formulationColumnError && !isMissingColumnError(formulationColumnError)) throw formulationColumnError;
+  if (formulationColumnError) {
+    if (record.formulationId) {
+      throw new Error('Aplique a migração de estoque de ração antes de registrar essa formulação no manejo.');
     }
-  } catch (e) {}
+  } else {
+    payload.formulation_id = record.formulationId || null;
+  }
+
+  const { error: purchasedFeedColumnError } = await sb
+    .from('manejo_registros')
+    .select('purchased_feed_purchase_id')
+    .limit(1);
+  if (purchasedFeedColumnError && !isMissingColumnError(purchasedFeedColumnError)) {
+    throw purchasedFeedColumnError;
+  }
+  if (purchasedFeedColumnError) {
+    if (record.purchasedFeedPurchaseId) {
+      throw new Error('Aplique a migração de ração comprada antes de registrar esse consumo.');
+    }
+  } else {
+    payload.purchased_feed_purchase_id = record.purchasedFeedPurchaseId || null;
+  }
 
   const { data, error } = await sb.from('manejo_registros').upsert(payload).select('*').single();
   if (error) throw error;
@@ -2704,6 +2777,7 @@ export async function buildMyBackupSnapshot(): Promise<BackupSnapshot> {
     animals,
     clients,
     suppliers,
+    purchases,
     galpoes,
     healthProfessionals,
     healthRecords,
@@ -2719,6 +2793,7 @@ export async function buildMyBackupSnapshot(): Promise<BackupSnapshot> {
     listMyAnimals(),
     listMyClients(),
     listMySuppliers(),
+    listMyPurchases(),
     listMyGalpoes(),
     listMyHealthProfessionals(),
     listMyHealthRecords(),
@@ -2776,6 +2851,7 @@ export async function buildMyBackupSnapshot(): Promise<BackupSnapshot> {
     animals,
     clients,
     suppliers,
+    purchases,
     galpoes,
     healthProfessionals,
     healthRecords,
@@ -2908,6 +2984,20 @@ export async function restoreMyBackupSnapshot(snapshot: BackupSnapshot) {
     .eq('granja_id', granjaId);
   if (deleteProfessionalsError) throw deleteProfessionalsError;
 
+  const { error: deleteManejoError } = await sb
+    .from('manejo_registros')
+    .delete()
+    .eq('user_id', userId)
+    .eq('granja_id', granjaId);
+  if (deleteManejoError) throw deleteManejoError;
+
+  const { error: deletePurchasesError } = await sb
+    .from('compras')
+    .delete()
+    .eq('user_id', userId)
+    .eq('granja_id', granjaId);
+  if (deletePurchasesError) throw deletePurchasesError;
+
   const { error: deleteGalpoesError } = await sb.from('galpoes').delete().eq('user_id', userId).eq('granja_id', granjaId);
   if (deleteGalpoesError) throw deleteGalpoesError;
 
@@ -2923,13 +3013,6 @@ export async function restoreMyBackupSnapshot(snapshot: BackupSnapshot) {
     .eq('user_id', userId)
     .eq('granja_id', granjaId);
   if (deleteSuppliersError) throw deleteSuppliersError;
-
-  const { error: deleteManejoError } = await sb
-    .from('manejo_registros')
-    .delete()
-    .eq('user_id', userId)
-    .eq('granja_id', granjaId);
-  if (deleteManejoError) throw deleteManejoError;
 
   const { error: deleteDisponibilidadeError } = await sb
     .from('disponibilidade_venda')
@@ -3023,6 +3106,62 @@ export async function restoreMyBackupSnapshot(snapshot: BackupSnapshot) {
     }));
 
     const { error } = await sb.from('animais').insert(animalPayload);
+    if (error) throw error;
+  }
+
+  if (normalized.purchases.length > 0) {
+    const { error: feedColumnsError } = await sb
+      .from('compras')
+      .select('feed_bag_weight_kg,feed_quantity_kg,feed_remaining_kg,feed_nutritional_table')
+      .limit(1);
+    const hasCommercialFeedData = normalized.purchases.some(
+      (record) =>
+        record.feedQuantityKg !== undefined ||
+        record.feedRemainingKg !== undefined ||
+        record.feedNutritionalTable !== undefined,
+    );
+    if (feedColumnsError && hasCommercialFeedData) {
+      throw new Error('Aplique a migração de estoque de ração comprada antes de restaurar este backup.');
+    }
+
+    const availableSupplierIds = new Set(normalized.suppliers.map((record) => record.id));
+    const availableAnimalIds = new Set(normalized.animals.map((record) => record.id));
+    const purchasePayload = normalized.purchases.map((record) => {
+      const payload = {
+        id: record.id,
+        user_id: userId,
+        granja_id: granjaId,
+        supplier_id: availableSupplierIds.has(record.supplierId) ? record.supplierId : null,
+        linked_animal_id: availableAnimalIds.has(record.linkedAnimalId) ? record.linkedAnimalId : null,
+        category: record.category,
+        item_name: record.itemName,
+        purchase_date: record.purchaseDate,
+        quantity: record.quantity,
+        unit: record.unit,
+        unit_price: record.unitPrice,
+        total_price: record.totalPrice,
+        invoice_number: record.invoiceNumber,
+        payment_status: record.paymentStatus,
+        notes: record.notes,
+        feed_classification: record.feedClassification,
+        veterinary_purpose: record.veterinaryPurpose,
+        expiration_date: record.expirationDate || null,
+        service_type: record.serviceType,
+        operational_area: record.operationalArea,
+        created_at: record.createdAt,
+      };
+      return feedColumnsError
+        ? payload
+        : {
+            ...payload,
+            feed_bag_weight_kg: record.feedBagWeightKg ?? null,
+            feed_quantity_kg: record.feedQuantityKg ?? null,
+            feed_remaining_kg: record.feedRemainingKg ?? null,
+            feed_nutritional_table: record.feedNutritionalTable ?? null,
+          };
+    });
+
+    const { error } = await sb.from('compras').insert(purchasePayload);
     if (error) throw error;
   }
 
@@ -3160,6 +3299,35 @@ export async function restoreMyBackupSnapshot(snapshot: BackupSnapshot) {
 
   if (normalized.manejoRecords.length > 0) {
     const availableAnimalIds = new Set(normalized.animals.map((record) => record.id));
+    const availablePurchaseIds = new Set(normalized.purchases.map((record) => record.id));
+    const recordsWithFormulation = normalized.manejoRecords.filter((record) => record.formulationId);
+    const recordsWithPurchasedFeed = normalized.manejoRecords.filter(
+      (record) => record.purchasedFeedPurchaseId && availablePurchaseIds.has(record.purchasedFeedPurchaseId),
+    );
+    if (recordsWithFormulation.length > 0) {
+      const { error: formulationColumnError } = await sb
+        .from('manejo_registros')
+        .select('formulation_id')
+        .limit(1);
+      if (formulationColumnError && !isMissingColumnError(formulationColumnError)) {
+        throw formulationColumnError;
+      }
+      if (formulationColumnError) {
+        throw new Error('Aplique a migração de estoque de ração antes de restaurar este backup.');
+      }
+    }
+    if (recordsWithPurchasedFeed.length > 0) {
+      const { error: purchasedFeedColumnError } = await sb
+        .from('manejo_registros')
+        .select('purchased_feed_purchase_id')
+        .limit(1);
+      if (purchasedFeedColumnError && !isMissingColumnError(purchasedFeedColumnError)) {
+        throw purchasedFeedColumnError;
+      }
+      if (purchasedFeedColumnError) {
+        throw new Error('Aplique a migração de estoque de ração comprada antes de restaurar este backup.');
+      }
+    }
     const manejoPayload = normalized.manejoRecords
       .filter((record) => availableAnimalIds.has(record.animalId))
       .map((record) => ({
@@ -3172,9 +3340,15 @@ export async function restoreMyBackupSnapshot(snapshot: BackupSnapshot) {
         ovos_coletados: record.ovosColetados,
         ovos_danificados: record.ovosDanificados,
         racao_kg: record.racaoKg,
+        ...(recordsWithFormulation.some((item) => item.id === record.id)
+          ? { formulation_id: record.formulationId }
+          : {}),
         porta_aberta: record.portaAberta,
         peso_medio_ovos: record.pesoMedioOvos,
         tamanho_ovos: record.tamanhoOvos,
+        ...(recordsWithPurchasedFeed.some((item) => item.id === record.id)
+          ? { purchased_feed_purchase_id: record.purchasedFeedPurchaseId }
+          : {}),
         created_at: record.createdAt,
         updated_at: record.updatedAt,
       }));

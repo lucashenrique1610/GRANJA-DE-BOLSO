@@ -125,6 +125,28 @@ export function getScheduledActivityStatus(
   return 'pendente';
 }
 
+export function getScheduleDashboardSummary(
+  activities: ScheduledActivity[],
+  referenceDate = todayCalendarDate(),
+) {
+  const actionableActivities = activities
+    .map((activity) => ({
+      activity,
+      status: getScheduledActivityStatus(activity, referenceDate),
+    }))
+    .filter(
+      (entry): entry is { activity: ScheduledActivity; status: 'pendente' | 'atrasada' } =>
+        entry.status === 'pendente' || entry.status === 'atrasada',
+    )
+    .sort((left, right) => left.activity.scheduledDate.localeCompare(right.activity.scheduledDate));
+
+  return {
+    pendingCount: actionableActivities.filter((entry) => entry.status === 'pendente').length,
+    overdueCount: actionableActivities.filter((entry) => entry.status === 'atrasada').length,
+    activities: actionableActivities,
+  };
+}
+
 export function getScheduleSummary(
   animal: AnimalRecord,
   activities: ScheduledActivity[],

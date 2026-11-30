@@ -1,12 +1,9 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  AlertTriangle,
   CheckCircle2,
   Sparkles,
   RotateCcw,
-  X,
 } from 'lucide-react';
 import {
   AnimalRecord,
@@ -61,6 +58,7 @@ import { RecomendacoesSection } from '@/components/manejo/RecomendacoesSection';
 import { SaudeSection } from '@/components/manejo/SaudeSection';
 import { MortalidadeSection } from '@/components/manejo/MortalidadeSection';
 import { CronogramaSection } from '@/components/manejo/CronogramaSection';
+import HealthAlertsPanel from '@/components/HealthAlertsPanel';
 import {
   aggregateUnifiedHealthAlerts,
   buildCaipiraHealthRules,
@@ -102,6 +100,7 @@ export interface ManejoModuleProps {
   scheduleTemplates?: ManagementScheduleTemplate[];
   scheduleTemplateItems?: ScheduleTemplateItem[];
   scheduledActivities?: ScheduledActivity[];
+  scheduleAnimalId?: string;
   onSaveScheduledActivity?: (record: ScheduledActivity) => Promise<void> | void;
   onDeleteScheduledActivity?: (id: string) => Promise<void> | void;
   onSaveScheduleTemplate?: (record: ManagementScheduleTemplate) => Promise<void> | void;
@@ -121,6 +120,7 @@ export interface ManejoModuleProps {
   onDeleteMortalityRecord: (id: string) => Promise<void> | void;
   onSaveManejoRecord: (record: ManejoRecord) => Promise<void> | void;
   onDeleteManejoRecord: (id: string) => Promise<void> | void;
+  onSavePurchase: (record: PurchaseRecord) => Promise<void> | void;
   onSaveDisponibilidadeVenda: (record: DisponibilidadeVenda) => Promise<void> | void;
   onDeleteDisponibilidadeVenda: (id: string) => Promise<void> | void;
   onSaveFormulatedFeed: (record: FormulatedFeedStockRecord) => Promise<void> | void;
@@ -184,12 +184,14 @@ export default function ManejoPage({
   onDeleteMortalityRecord,
   onSaveManejoRecord,
   onDeleteManejoRecord,
+  onSavePurchase,
   onSaveDisponibilidadeVenda,
   onDeleteDisponibilidadeVenda,
   onSaveFormulatedFeed,
   scheduleTemplates = [],
   scheduleTemplateItems = [],
   scheduledActivities = [],
+  scheduleAnimalId = '',
   onSaveScheduledActivity,
   onDeleteScheduledActivity,
   onSaveScheduleTemplate,
@@ -282,7 +284,6 @@ export default function ManejoPage({
   }, []);
 
   const [selectedKnowledgeModule, setSelectedKnowledgeModule] = useState<KnowledgeModule | null>(null);
-  const [readHealthAlerts, setReadHealthAlerts] = useState<Set<string>>(new Set());
   
   const {
     context: intelligentContext,
@@ -325,14 +326,14 @@ export default function ManejoPage({
   );
 
   const healthAlerts = useMemo(() => {
-    const allAlerts = aggregateUnifiedHealthAlerts({
+    return aggregateUnifiedHealthAlerts({
       animals,
       healthRecords,
       rules: healthRules,
-      maxDaysWindow: 30,
+      scheduledActivities,
+      maxDaysWindow: 2,
     });
-    return allAlerts.filter(alert => !readHealthAlerts.has(alert.id));
-  }, [animals, healthRecords, healthRules, readHealthAlerts]);
+  }, [animals, healthRecords, healthRules, scheduledActivities]);
 
   const feedSummary = useMemo(() => {
     const totalStock = formulatedFeedStock
@@ -674,7 +675,7 @@ export default function ManejoPage({
     setDisponibilidadeDraft(emptyDisponibilidadeDraft);
   };
 
-  const handleSaveManejo = async (event: React.FormEvent<HTMLFormElement>) => {
+  const handleSaveManejo = async (event: React.FormEvent<HTMLFormElement>): Promise<boolean> => {
     event.preventDefault();
     if (!manejoDraft.date) return notifyValidation('Informe a data do registro.');
     if (!manejoDraft.animalId) return notifyValidation('Selecione o lote.');
@@ -686,29 +687,224 @@ export default function ManejoPage({
     if (manejoDraft.racaoKg < 0) return notifyValidation('A quantidade de ração não pode ser negativa.');
     if (manejoDraft.pesoMedioOvos < 0) return notifyValidation('O peso médio não pode ser negativo.');
 
-    // Usa a nova função dedicada de baixa de estoque com rollback
-    if (manejoDraft.formulationId && manejoDraft.racaoKg > 0) {
-      const deductionResult = await deductFeedStockFIFO(
-        manejoDraft.formulationId,
-        manejoDraft.racaoKg,
-        formulatedFeedStock,
-        onSaveFormulatedFeed,
-      );
+    const previousRecord = editingManejoId
+      ? manejoRecords.find((item) => item.id === editingManejoId)
+      : undefined;
+    const originalPurchases = new Map<string, PurchaseRecord>();
+    const originalFeedStock = new Map<string, FormulatedFeedStockRecord | null>(
+      formulatedFeedStock.map((item) => [item.id, item]),
+    );
+    let workingFeedStock = [...formulatedFeedStock];
+    let workingPurchases = [...purchases];
 
-      if (!deductionResult.success) {
-        return notifyValidation(deductionResult.errorMessage || 'Erro ao baixar estoque de ração.');
+    const savePurchaseStock = async (purchaseId: string, remainingKg: number) => {
+      const current = workingPurchases.find((item) => item.id === purchaseId);
+      if (!current || current.category !== 'racao') {
+        throw new Error('A compra de ração selecionada não foi encontrada.');
       }
-    }
 
-    await onSaveManejoRecord({
-      ...manejoDraft,
-      id: editingManejoId ?? crypto.randomUUID(),
-      createdAt: editingManejoId
-        ? manejoRecords.find((item) => item.id === editingManejoId)?.createdAt ?? new Date().toISOString()
-        : new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-    resetManejoForm();
+      const totalKg = Number(current.feedQuantityKg ?? 0);
+      if (remainingKg < -0.001 || remainingKg > totalKg + 0.001) {
+        throw new Error('O saldo da compra de ração ficou inconsistente. Atualize os dados e tente novamente.');
+      }
+
+      if (!originalPurchases.has(purchaseId)) originalPurchases.set(purchaseId, current);
+      const updated = { ...current, feedRemainingKg: Number(Math.max(0, Math.min(totalKg, remainingKg)).toFixed(3)) };
+      await onSavePurchase(updated);
+      workingPurchases = workingPurchases.map((item) => (item.id === purchaseId ? updated : item));
+    };
+
+    const saveFeedStock = async (record: FormulatedFeedStockRecord) => {
+      if (!originalFeedStock.has(record.id)) originalFeedStock.set(record.id, null);
+      await onSaveFormulatedFeed(record);
+      workingFeedStock = workingFeedStock.some((item) => item.id === record.id)
+        ? workingFeedStock.map((item) => (item.id === record.id ? record : item))
+        : [...workingFeedStock, record];
+    };
+
+    const restoreFormulatedFeed = async (formulationId: string, amountKg: number) => {
+      if (amountKg <= 0) return;
+      const existing = workingFeedStock
+        .filter((item) => item.formulationId === formulationId)
+        .sort((a, b) => new Date(a.producedAt).getTime() - new Date(b.producedAt).getTime())[0];
+
+      if (existing) {
+        await saveFeedStock({ ...existing, quantityKg: existing.quantityKg + amountKg });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      await saveFeedStock({
+        id: crypto.randomUUID(),
+        formulationId,
+        quantityKg: amountKg,
+        producedAt: now,
+        createdAt: now,
+      });
+    };
+
+    const rollbackInventory = async () => {
+      const rollbackErrors: unknown[] = [];
+      for (const [purchaseId, original] of originalPurchases) {
+        try {
+          await onSavePurchase(original);
+        } catch (error) {
+          rollbackErrors.push(error);
+        }
+      }
+      for (const [stockId, original] of originalFeedStock) {
+        try {
+          const current = workingFeedStock.find((item) => item.id === stockId);
+          if (original) {
+            await onSaveFormulatedFeed(original);
+          } else if (current) {
+            await onSaveFormulatedFeed({ ...current, quantityKg: 0 });
+          }
+        } catch (error) {
+          rollbackErrors.push(error);
+        }
+      }
+      return rollbackErrors;
+    };
+
+    try {
+      const previousPurchasedId = previousRecord?.purchasedFeedPurchaseId;
+      const nextPurchasedId = manejoDraft.purchasedFeedPurchaseId;
+      const previousFormulationId = previousRecord?.formulationId;
+      const nextFormulationId = manejoDraft.formulationId;
+      const samePurchasedFeed = previousPurchasedId && previousPurchasedId === nextPurchasedId;
+      const sameFormulatedFeed = previousFormulationId && previousFormulationId === nextFormulationId;
+
+      if (previousPurchasedId && !samePurchasedFeed) {
+        const previousPurchase = workingPurchases.find((item) => item.id === previousPurchasedId);
+        if (!previousPurchase) throw new Error('A compra de ração deste registro não existe mais.');
+        await savePurchaseStock(
+          previousPurchasedId,
+          Number(previousPurchase.feedRemainingKg ?? previousPurchase.feedQuantityKg ?? 0) + previousRecord!.racaoKg,
+        );
+      }
+      if (previousFormulationId && !sameFormulatedFeed) {
+        await restoreFormulatedFeed(previousFormulationId, previousRecord!.racaoKg);
+      }
+
+      if (nextPurchasedId) {
+        const currentPurchase = workingPurchases.find((item) => item.id === nextPurchasedId);
+        if (!currentPurchase) throw new Error('A compra de ração selecionada não foi encontrada.');
+        const amountToDeduct = samePurchasedFeed
+          ? manejoDraft.racaoKg - (previousRecord?.racaoKg ?? 0)
+          : manejoDraft.racaoKg;
+        await savePurchaseStock(
+          nextPurchasedId,
+          Number(currentPurchase.feedRemainingKg ?? currentPurchase.feedQuantityKg ?? 0) - amountToDeduct,
+        );
+      } else if (nextFormulationId && manejoDraft.racaoKg > 0) {
+        const amountToDeduct = sameFormulatedFeed
+          ? manejoDraft.racaoKg - (previousRecord?.racaoKg ?? 0)
+          : manejoDraft.racaoKg;
+        if (amountToDeduct < 0) {
+          await restoreFormulatedFeed(nextFormulationId, -amountToDeduct);
+        } else if (amountToDeduct > 0) {
+          const deductionResult = await deductFeedStockFIFO(
+            nextFormulationId,
+            amountToDeduct,
+            workingFeedStock,
+            saveFeedStock,
+          );
+          if (!deductionResult.success) {
+            throw new Error(deductionResult.errorMessage || 'Erro ao baixar estoque de ração formulada.');
+          }
+        }
+      }
+
+      await onSaveManejoRecord({
+        ...manejoDraft,
+        id: editingManejoId ?? crypto.randomUUID(),
+        createdAt: previousRecord?.createdAt ?? new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      resetManejoForm();
+      return true;
+    } catch (error) {
+      const rollbackErrors = await rollbackInventory();
+      const reason = error instanceof Error ? error.message : 'Erro inesperado ao salvar o registro.';
+      if (rollbackErrors.length > 0) {
+        console.error('Falha ao reverter o estoque após erro no registro de manejo.', rollbackErrors);
+        toast.error('Erro ao salvar manejo', `${reason} A reversão do estoque também falhou; confira os saldos antes de tentar novamente.`);
+        return false;
+      }
+      return notifyValidation(reason);
+    }
+  };
+
+  const handleDeleteManejo = async (id: string) => {
+    const record = manejoRecords.find((item) => item.id === id);
+    if (!record) return;
+
+    const originalPurchases = new Map<string, PurchaseRecord>();
+    const originalFeedStock = new Map<string, FormulatedFeedStockRecord | null>(
+      formulatedFeedStock.map((item) => [item.id, item]),
+    );
+    let workingFeedStock = [...formulatedFeedStock];
+
+    try {
+      if (record.purchasedFeedPurchaseId) {
+        const purchase = purchases.find((item) => item.id === record.purchasedFeedPurchaseId);
+        if (!purchase) throw new Error('A compra de ração deste registro não existe mais.');
+        originalPurchases.set(purchase.id, purchase);
+        const totalKg = Number(purchase.feedQuantityKg ?? 0);
+        const remainingKg = Number(purchase.feedRemainingKg ?? purchase.feedQuantityKg ?? 0) + record.racaoKg;
+        if (remainingKg > totalKg + 0.001) throw new Error('O saldo da compra de ração ficou inconsistente.');
+        await onSavePurchase({
+          ...purchase,
+          feedRemainingKg: Number(Math.min(totalKg, remainingKg).toFixed(3)),
+        });
+      } else if (record.formulationId && record.racaoKg > 0) {
+        const existing = workingFeedStock
+          .filter((item) => item.formulationId === record.formulationId)
+          .sort((a, b) => new Date(a.producedAt).getTime() - new Date(b.producedAt).getTime())[0];
+        const restored = existing
+          ? { ...existing, quantityKg: existing.quantityKg + record.racaoKg }
+          : {
+              id: crypto.randomUUID(),
+              formulationId: record.formulationId,
+              quantityKg: record.racaoKg,
+              producedAt: new Date().toISOString(),
+              createdAt: new Date().toISOString(),
+            };
+        if (!originalFeedStock.has(restored.id)) originalFeedStock.set(restored.id, null);
+        await onSaveFormulatedFeed(restored);
+        workingFeedStock = workingFeedStock.some((item) => item.id === restored.id)
+          ? workingFeedStock.map((item) => (item.id === restored.id ? restored : item))
+          : [...workingFeedStock, restored];
+      }
+      await onDeleteManejoRecord(id);
+    } catch (error) {
+      const rollbackErrors: unknown[] = [];
+      for (const original of originalPurchases.values()) {
+        try {
+          await onSavePurchase(original);
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError);
+        }
+      }
+      for (const [stockId, original] of originalFeedStock) {
+        try {
+          const current = workingFeedStock.find((item) => item.id === stockId);
+          if (original) {
+            await onSaveFormulatedFeed(original);
+          } else if (current) {
+            await onSaveFormulatedFeed({ ...current, quantityKg: 0 });
+          }
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError);
+        }
+      }
+      if (rollbackErrors.length > 0) {
+        console.error('Falha ao reverter o estoque após erro ao excluir manejo.', rollbackErrors);
+        toast.error('Erro ao excluir manejo', 'A reversão do estoque também falhou; confira os saldos antes de tentar novamente.');
+      }
+      throw error;
+    }
   };
 
   const handleSaveDisponibilidade = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -1022,83 +1218,16 @@ export default function ManejoPage({
         ))}
       </div>
 
-      {healthAlerts.length > 0 && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50/90 p-4 shadow-sm backdrop-blur">
-          <div className="flex flex-wrap items-center gap-3 mb-3">
-            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
-            <h3 className="text-sm font-extrabold uppercase tracking-[0.08em] text-amber-900">
-              Alertas de Saúde ({healthAlerts.length})
-            </h3>
-            <span className="ml-auto text-[10px] font-bold uppercase tracking-[0.14em] text-amber-700 bg-white/70 border border-amber-200 rounded-full px-2.5 py-0.5">
-              Visível em todas as abas
-            </span>
-          </div>
-          <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
-            {healthAlerts.slice(0, 5).map((alert) => {
-              const tone =
-                alert.priority === 'urgent'
-                  ? 'bg-red-100/90 border border-red-300'
-                  : alert.priority === 'high'
-                    ? 'bg-orange-100/90 border border-orange-300'
-                    : alert.priority === 'medium'
-                      ? 'bg-yellow-100/90 border border-yellow-300'
-                      : 'bg-slate-100 border border-slate-300';
-              const chip =
-                alert.priority === 'urgent'
-                  ? 'bg-red-200 text-red-900'
-                  : alert.priority === 'high'
-                    ? 'bg-orange-200 text-orange-900'
-                    : alert.priority === 'medium'
-                      ? 'bg-yellow-200 text-yellow-900'
-                      : 'bg-slate-200 text-slate-700';
-              const chipLabel =
-                alert.priority === 'urgent' ? 'URGENTE' : alert.priority === 'high' ? 'ALTA' : alert.priority === 'medium' ? 'MÉDIA' : 'BAIXA';
-              return (
-                <div key={alert.id} className={`flex items-start justify-between gap-3 rounded-xl p-3 ${tone}`}>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className={`text-[10px] font-bold uppercase tracking-[0.12em] rounded-full px-2 py-0.5 ${chip}`}>
-                        {chipLabel}
-                      </span>
-                      <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-600">
-                        {new Date(alert.scheduledDate).toLocaleDateString('pt-BR')}
-                      </span>
-                      {alert.animalTag && (
-                        <span className="text-[10px] font-bold text-slate-700 bg-white/70 rounded-full px-2 py-0.5 border border-slate-300">
-                          {alert.animalTag}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm font-bold text-[#0f1c2b] leading-snug">{alert.title}</p>
-                    <p className="text-xs text-slate-600 mt-0.5 leading-snug line-clamp-2">{alert.description}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = new Set(readHealthAlerts);
-                      next.add(alert.id);
-                      setReadHealthAlerts(next);
-                    }}
-                    className="shrink-0 text-slate-500 hover:text-slate-700 transition-colors p-1 rounded-lg hover:bg-white/50"
-                    aria-label="Dispensar alerta"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              );
-            })}
-            {healthAlerts.length > 5 && (
-              <button
-                type="button"
-                onClick={() => setActiveSection('saude')}
-                className="w-full text-center text-xs font-bold text-amber-800 hover:text-amber-900 py-1.5 rounded-lg hover:bg-white/50 transition-colors"
-              >
-                + {healthAlerts.length - 5} alerta(s) adicional(is) — ver detalhes na aba Saúde
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      <HealthAlertsPanel
+        alerts={healthAlerts}
+        animals={animals}
+        galpoes={galpoes}
+        healthRecords={healthRecords}
+        healthProfessionals={healthProfessionals}
+        scheduledActivities={scheduledActivities}
+        onSaveHealthRecord={onSaveHealthRecord}
+        onSaveScheduledActivity={onSaveScheduledActivity}
+      />
 
       {(errorMessage || isSyncing) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3">
@@ -1122,8 +1251,11 @@ export default function ManejoPage({
           disponibilidadeVenda={disponibilidadeVenda}
           formulations={formulations}
           formulatedFeedStock={formulatedFeedStock}
+          purchases={purchases.filter(
+            (purchase) => purchase.category === 'racao' && Number(purchase.feedQuantityKg) > 0,
+          )}
           onSaveManejoRecord={onSaveManejoRecord}
-          onDeleteManejoRecord={onDeleteManejoRecord}
+          onDeleteManejoRecord={handleDeleteManejo}
           onSaveDisponibilidadeVenda={onSaveDisponibilidadeVenda}
           onDeleteDisponibilidadeVenda={onDeleteDisponibilidadeVenda}
           isSyncing={isSyncing}
@@ -1163,6 +1295,7 @@ export default function ManejoPage({
       {activeSection === 'cronograma' && (
         <CronogramaSection
           animals={animals}
+          initialAnimalId={scheduleAnimalId}
           professionals={healthProfessionals}
           templates={scheduleTemplates}
           templateItems={scheduleTemplateItems}
@@ -1204,8 +1337,7 @@ export default function ManejoPage({
           setHealthDraft={setHealthDraft}
           healthHasNextDose={healthHasNextDose}
           setHealthHasNextDose={setHealthHasNextDose}
-          readHealthAlerts={readHealthAlerts}
-          setReadHealthAlerts={setReadHealthAlerts}
+          scheduledActivities={scheduledActivities}
           stockSearch={stockSearch}
           setStockSearch={setStockSearch}
           healthFilter={healthFilters.procedureType}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
@@ -35,6 +35,7 @@ type ViewMode = 'dia' | 'semana' | 'mes' | 'idade' | 'historico';
 
 interface CronogramaSectionProps {
   animals: AnimalRecord[];
+  initialAnimalId?: string;
   professionals: HealthProfessionalRecord[];
   templates: ManagementScheduleTemplate[];
   templateItems: ScheduleTemplateItem[];
@@ -57,6 +58,7 @@ function toDateLabel(value: string) {
 
 export function CronogramaSection({
   animals,
+  initialAnimalId = '',
   professionals,
   templates,
   templateItems,
@@ -67,7 +69,7 @@ export function CronogramaSection({
   onSaveTemplate,
   onSaveTemplateItem,
 }: CronogramaSectionProps) {
-  const [selectedAnimalId, setSelectedAnimalId] = useState('');
+  const [selectedAnimalId, setSelectedAnimalId] = useState(initialAnimalId);
   const [viewMode, setViewMode] = useState<ViewMode>('dia');
   const [referenceDate, setReferenceDate] = useState(todayCalendarDate());
   const [showActivityForm, setShowActivityForm] = useState(false);
@@ -93,6 +95,11 @@ export function CronogramaSection({
     priority: 'media' as SchedulePriority,
   });
   const [editingTemplateItemId, setEditingTemplateItemId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedAnimalId || initialAnimalId || animals.length !== 1) return;
+    setSelectedAnimalId(animals[0].id);
+  }, [animals, initialAnimalId, selectedAnimalId]);
 
   const selectedAnimal = animals.find((animal) => animal.id === selectedAnimalId) ?? null;
   const lotActivities = useMemo(
